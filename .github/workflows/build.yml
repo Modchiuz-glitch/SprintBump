@@ -1,0 +1,14 @@
+name: Build SprintBump
+on: [push, workflow_dispatch]
+jobs:
+  build:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build
+        shell: cmd
+        run: call build.bat
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SprintBump
+          path: build/Release/SprintBump.dll
