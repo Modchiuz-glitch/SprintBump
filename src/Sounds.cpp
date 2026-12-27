@@ -1,4 +1,7 @@
 // Отдельная единица компиляции без CommonLib: здесь нужен Windows API (XAudio2).
+// XAudio2 из Windows SDK требует Windows 8+, а проект по умолчанию собирается под 7
+#undef _WIN32_WINNT
+#define _WIN32_WINNT 0x0A00
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
