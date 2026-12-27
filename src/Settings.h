@@ -11,7 +11,6 @@
 	X(skipFollowers, "SkipFollowers", 1, 0, 1)        \
 	X(seated, "Seated", 1, 0, 1)                      \
 	X(children, "Children", 1, 0, 1)                  \
-	X(creatures, "Creatures", 1, 0, 1)                \
 	X(dogs, "Dogs", 1, 0, 1)                          \
 	X(cows, "Cows", 1, 0, 1)                          \
 	X(horses, "Horses", 1, 0, 1)                      \
@@ -23,8 +22,15 @@
 	X(seatedLight, "SeatedFallWithoutHeavy", 1, 0, 1) \
 	/* обычный бег */                                 \
 	X(runStagger, "RunStagger", 1, 0, 1)              \
-	X(runChance, "RunStaggerChance", 100, 0, 100)     \
 	X(runStrength, "RunStaggerStrength", 25, 0, 100)  \
+	X(runInterval, "RunIntervalMs", 1000, 200, 5000)  \
+	/* замедление и падение игрока */                 \
+	X(slow, "Slow", 1, 0, 1)                          \
+	X(slowPercent, "SlowPercent", 30, 5, 50)          \
+	X(slowTime, "SlowTimeMs", 500, 100, 2000)         \
+	X(playerFall, "PlayerFall", 1, 0, 1)              \
+	X(levelDiff, "PlayerFallLevelDiff", 1, 1, 50)     \
+	X(repushForce, "RagdollImpulse", 150, 10, 1000)   \
 	/* реплика после падения */                       \
 	X(getUpLine, "GetUpLine", 1, 0, 1)                \
 	X(lineChance, "GetUpLineChance", 100, 0, 100)     \

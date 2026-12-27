@@ -46,7 +46,7 @@ namespace Actors
 
 	// Вызывает Papyrus-функцию a_function скрипта a_script на объекте a_ref
 	template <class... Args>
-	bool Call(RE::TESObjectREFR* a_ref, RE::FormType a_type, const char* a_script, const char* a_function, Args... a_args)
+	bool Call(RE::TESForm* a_ref, RE::FormType a_type, const char* a_script, const char* a_function, Args... a_args)
 	{
 		const auto vm = RE::BSScript::Internal::VirtualMachine::GetSingleton();
 		if (!vm) {

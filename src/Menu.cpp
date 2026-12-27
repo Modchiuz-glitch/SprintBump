@@ -30,12 +30,21 @@ namespace
 		Toggle("Мод включен", Settings::enabled);
 		Slider("Сила PushActorAway", Settings::force, 1, 100);
 		Slider("Дистанция столкновения", Settings::radius, 40, 160);
-		Slider("Пауза для одного NPC", Settings::cooldown, 1, 30, "%d сек");
+		Slider("Пауза для одного NPC (спринт)", Settings::cooldown, 1, 30, "%d сек");
 
 		ImGuiMCP::SeparatorText("Обычный бег (без спринта)");
 		Toggle("NPC шатаются от обычного бега", Settings::runStagger);
-		Slider("Шанс шатания##run", Settings::runChance, 0, 100, "%d%%");
+		Slider("Повтор шатания", Settings::runInterval, 200, 5000, "%d мс");
 		Slider("Сила шатания##run", Settings::runStrength, 0, 100, "%d%%");
+
+		ImGuiMCP::SeparatorText("Замедление при столкновении");
+		Toggle("Замедлять игрока", Settings::slow);
+		Slider("Насколько", Settings::slowPercent, 5, 50, "%d%%");
+		Slider("На сколько времени", Settings::slowTime, 100, 2000, "%d мс");
+
+		ImGuiMCP::SeparatorText("Падение игрока");
+		Toggle("Игрок падает о сильного NPC в тяжелой броне", Settings::playerFall);
+		Slider("NPC выше уровнем минимум на", Settings::levelDiff, 1, 50);
 
 		ImGuiMCP::SeparatorText("Звук столкновения");
 		Toggle("Звук удара", Settings::sound);
@@ -60,10 +69,10 @@ namespace
 		Toggle("Сидящие, спящие, занятые делом", Settings::seated);
 		Toggle("Дети", Settings::children);
 		Toggle("Не ронять спутников", Settings::skipFollowers);
-		Toggle("Толкать уже лежащих", Settings::repush);
+		Toggle("Толкать уже лежащих (на спринте)", Settings::repush);
+		Slider("Сила толчка лежащего", Settings::repushForce, 10, 1000);
 
 		ImGuiMCP::SeparatorText("Существа");
-		Toggle("Все существа", Settings::creatures);
 		Toggle("Собаки", Settings::dogs);
 		Toggle("Коровы", Settings::cows);
 		Toggle("Лошади", Settings::horses);
