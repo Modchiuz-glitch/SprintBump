@@ -10,6 +10,79 @@ namespace Actors
 		kBrave
 	};
 
+	enum class Kind
+	{
+		kNone,
+		kPerson,
+		kChild,
+		kDog,
+		kChicken,
+		kSmall,  // падает
+		// дальше крупные: не шатаются никогда, шатается только игрок на спринте
+		kCow,
+		kHorse,
+		kDragon,
+		kGiant,
+		kMammoth,
+		kHorker,
+		kBeast,  // медведь, тролль, саблезуб
+		kLarge
+	};
+
+	inline bool IsPerson(Kind a_kind) { return a_kind == Kind::kPerson || a_kind == Kind::kChild; }
+	inline bool IsLarge(Kind a_kind) { return a_kind >= Kind::kCow; }
+
+	inline Kind KindOf(RE::Actor* a_actor)
+	{
+		if (a_actor->IsChild()) {
+			return Kind::kChild;
+		}
+		if (a_actor->HasKeywordString("ActorTypeNPC"sv)) {
+			return Kind::kPerson;
+		}
+		if (a_actor->HasKeywordString("ActorTypeDragon"sv)) {
+			return Kind::kDragon;
+		}
+		const auto race = a_actor->GetRace();
+		if (!race) {
+			return Kind::kNone;
+		}
+		std::string name = race->formEditorID.c_str();
+		std::ranges::transform(name, name.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+		const auto has = [&](std::string_view a_part) { return name.find(a_part) != std::string::npos; };
+		// сначала крупные: имя паука FrostbiteSpiderRaceGiant тоже содержит "giant"
+		if (name.starts_with("giant")) {
+			return Kind::kGiant;
+		}
+		if (has("mammoth")) {
+			return Kind::kMammoth;
+		}
+		if (has("horker")) {
+			return Kind::kHorker;
+		}
+		if (has("bear") || has("troll") || has("sabrecat")) {
+			return Kind::kBeast;
+		}
+		if (has("dog")) {
+			return Kind::kDog;
+		}
+		if (has("chicken")) {
+			return Kind::kChicken;
+		}
+		for (const auto part : { "fox"sv, "hare"sv, "rabbit"sv, "goat"sv, "skeever"sv, "mudcrab"sv }) {
+			if (has(part)) {
+				return Kind::kSmall;
+			}
+		}
+		if (has("cow")) {
+			return Kind::kCow;
+		}
+		if (has("horse")) {
+			return Kind::kHorse;
+		}
+		return Kind::kLarge;
+	}
+
 	inline Temper TemperOf(RE::Actor* a_actor, int a_strongLevel)
 	{
 		const float confidence = a_actor->AsActorValueOwner()->GetActorValue(RE::ActorValue::kConfidence);

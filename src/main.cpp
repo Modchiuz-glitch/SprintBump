@@ -1,6 +1,7 @@
 #include "Bump.h"
 #include "Menu.h"
 #include "Settings.h"
+#include "Sounds.h"
 
 namespace
 {
@@ -28,6 +29,7 @@ namespace
 			}
 			Menu::Register();
 			Bump::Install();
+			Sounds::Reload();
 			break;
 		case SKSE::MessagingInterface::kPreLoadGame:
 		case SKSE::MessagingInterface::kNewGame:
@@ -46,6 +48,6 @@ SKSEPluginLoad(const SKSE::LoadInterface* a_skse)
 {
 	SKSE::Init(a_skse);
 	SetupLog();
-	SKSE::log::info("SprintBump 1.5 loaded");
+	SKSE::log::info("SprintBump 1.6 loaded");
 	return SKSE::GetMessagingInterface()->RegisterListener(OnMessage);
 }

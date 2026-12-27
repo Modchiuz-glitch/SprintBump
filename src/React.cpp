@@ -358,11 +358,39 @@ namespace React
 {
 	void PlayImpact(RE::Actor* a_target, bool a_ragdoll)
 	{
-		const int volume = a_ragdoll ? Settings::ragdollVolume.load() : Settings::staggerVolume.load();
+		const auto kind = Actors::KindOf(a_target);
+		const auto group = Actors::IsPerson(kind) ? Sounds::Group::kNpc :
+		                   Actors::IsLarge(kind)  ? Sounds::Group::kLarge :
+		                                            Sounds::Group::kSmall;
+		PlayImpact(a_target, group, a_ragdoll);
+	}
+
+	void PlayImpact(RE::Actor* a_target, Sounds::Group a_group, bool a_ragdoll)
+	{
+		int volume = 0;
+		int preset = 0;
+		switch (a_group) {
+		case Sounds::Group::kNpc:
+			volume = a_ragdoll ? Settings::npcRagdollVolume.load() : Settings::npcStaggerVolume.load();
+			preset = a_ragdoll ? Settings::npcRagdollSound.load() : Settings::npcStaggerSound.load();
+			break;
+		case Sounds::Group::kSmall:
+			volume = a_ragdoll ? Settings::smallRagdollVolume.load() : Settings::smallStaggerVolume.load();
+			preset = a_ragdoll ? Settings::smallRagdollSound.load() : Settings::smallStaggerSound.load();
+			break;
+		case Sounds::Group::kLarge:  // крупные не падают
+			volume = Settings::largeStaggerVolume.load();
+			preset = Settings::largeStaggerSound.load();
+			a_ragdoll = false;
+			break;
+		}
 		if (!Settings::sound || volume == 0) {
 			return;
 		}
-		const int preset = a_ragdoll ? Settings::ragdollSound.load() : Settings::staggerSound.load();
+		// свой WAV-файл, если он есть, заменяет игровой звук
+		if (Settings::customSounds && Sounds::Play(a_group, a_ragdoll, static_cast<float>(volume) / 100.0f)) {
+			return;
+		}
 		const auto weapon = RE::TESForm::LookupByID<RE::TESObjectWEAP>(kImpactWeapons[preset]);
 		const auto race = a_target->GetRace();
 		const auto audio = RE::BSAudioManager::GetSingleton();
@@ -422,15 +450,19 @@ namespace React
 	}
 
 	// Game.ShakeCamera(player, strength, duration)
-	void ShakePlayer(RE::PlayerCharacter* a_player, bool a_sprint)
+	void ShakePlayer(RE::PlayerCharacter* a_player, bool a_creature, bool a_sprint)
 	{
-		const int percent = a_sprint ? Settings::shakeSprint.load() : Settings::shakeRun.load();
+		const bool on = a_creature ? Settings::creatureShake != 0 : Settings::playerShake != 0;
+		const int percent = a_creature ?
+		                        (a_sprint ? Settings::shakeSprintCreature.load() : Settings::shakeRunCreature.load()) :
+		                        (a_sprint ? Settings::shakeSprint.load() : Settings::shakeRun.load());
+		const int ms = a_creature ? Settings::shakeMsCreature.load() : Settings::shakeMs.load();
 		const auto vm = RE::BSScript::Internal::VirtualMachine::GetSingleton();
-		if (!Settings::playerShake || percent == 0 || !vm) {
+		if (!on || percent == 0 || !vm) {
 			return;
 		}
 		auto args = RE::MakeFunctionArguments(static_cast<RE::TESObjectREFR*>(a_player),
-			static_cast<float>(percent) / 100.0f, static_cast<float>(Settings::shakeMs.load()) / 1000.0f);
+			static_cast<float>(percent) / 100.0f, static_cast<float>(ms) / 1000.0f);
 		RE::BSTSmartPointer<RE::BSScript::IStackCallbackFunctor> callback;
 		vm->DispatchStaticCall("Game", "ShakeCamera", args, callback);
 	}
@@ -438,7 +470,9 @@ namespace React
 	void Knockdown(RE::PlayerCharacter* a_player, RE::Actor* a_target, bool a_canReact)
 	{
 		PlayImpact(a_target, true);
-		const bool pushed = Actors::Push(a_player, a_target, static_cast<float>(Settings::force.load()));
+		const int force = Actors::IsPerson(Actors::KindOf(a_target)) ? Settings::forceNpc.load() :
+		                                                                Settings::forceCreature.load();
+		const bool pushed = Actors::Push(a_player, a_target, static_cast<float>(force));
 		if (Settings::debugLog) {
 			SKSE::log::info("Knockdown {:08X}: {}", a_target->GetFormID(), pushed);
 		}
@@ -448,18 +482,23 @@ namespace React
 		}
 	}
 
-	void StaggerThenKnockdown(RE::PlayerCharacter* a_player, RE::Actor* a_target, bool a_canReact)
+	void StaggerThenKnockdown(RE::PlayerCharacter* a_player, RE::Actor* a_target, bool a_canReact, float a_magnitude)
 	{
 		const auto delay = std::chrono::milliseconds(Settings::staggerDelay.load());
 		if (delay.count() == 0) {
 			Knockdown(a_player, a_target, a_canReact);
 			return;
 		}
-		Stagger(a_player, a_target);
+		Stagger(a_player, a_target, a_magnitude);
 		falls.push_back({ a_target->GetHandle(), Clock::now() + delay, a_canReact });
 	}
 
-	bool IsBusy(RE::Actor* a_target) { return Contains(falls, a_target); }
+	bool IsBusy(RE::Actor* a_target)
+	{
+		// уже падает или как раз вызывает на бой: повторный толчок срывал дуэль
+		return Contains(falls, a_target) || Contains(duels, a_target) ||
+		       (duel && !duel->checked && duel->actor.get().get() == a_target);
+	}
 
 	bool IsOnlyBrawl(RE::PlayerCharacter* a_player)
 	{

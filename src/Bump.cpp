@@ -1,29 +1,16 @@
 #include "Bump.h"
 #include "Actors.h"
 #include "React.h"
+#include "Sway.h"
 #include "Settings.h"
 
 namespace
 {
 	using Clock = std::chrono::steady_clock;
-
-	enum class Kind
-	{
-		kNone,
-		kPerson,
-		kChild,
-		kDog,
-		kSmall,  // падает
-		// дальше крупные: не шатаются никогда, шатается только игрок на спринте
-		kCow,
-		kHorse,
-		kDragon,
-		kGiant,
-		kMammoth,
-		kHorker,
-		kBeast,  // медведь, тролль, саблезуб
-		kLarge
-	};
+	using Actors::IsLarge;
+	using Actors::IsPerson;
+	using Actors::Kind;
+	using Actors::KindOf;
 
 	// До какого момента NPC не реагирует на спринт и на обычный бег
 	std::unordered_map<RE::FormID, Clock::time_point> pausedUntil;
@@ -96,8 +83,6 @@ namespace
 		}
 	}
 
-	bool IsPerson(Kind a_kind) { return a_kind == Kind::kPerson || a_kind == Kind::kChild; }
-	bool IsLarge(Kind a_kind) { return a_kind >= Kind::kCow; }
 
 	// Насколько сильно шатается игрок, врезавшись в крупное существо
 	float PlayerStaggerFor(Kind a_kind)
@@ -125,54 +110,6 @@ namespace
 		return static_cast<float>(percent) / 100.0f;
 	}
 
-	Kind KindOf(RE::Actor* a_actor)
-	{
-		if (a_actor->IsChild()) {
-			return Kind::kChild;
-		}
-		if (a_actor->HasKeywordString("ActorTypeNPC"sv)) {
-			return Kind::kPerson;
-		}
-		if (a_actor->HasKeywordString("ActorTypeDragon"sv)) {
-			return Kind::kDragon;
-		}
-		const auto race = a_actor->GetRace();
-		if (!race) {
-			return Kind::kNone;
-		}
-		std::string name = race->formEditorID.c_str();
-		std::ranges::transform(name, name.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-		const auto has = [&](std::string_view a_part) { return name.find(a_part) != std::string::npos; };
-		// сначала крупные: имя паука FrostbiteSpiderRaceGiant тоже содержит "giant"
-		if (name.starts_with("giant")) {
-			return Kind::kGiant;
-		}
-		if (has("mammoth")) {
-			return Kind::kMammoth;
-		}
-		if (has("horker")) {
-			return Kind::kHorker;
-		}
-		if (has("bear") || has("troll") || has("sabrecat")) {
-			return Kind::kBeast;
-		}
-		if (has("dog")) {
-			return Kind::kDog;
-		}
-		for (const auto part : { "chicken"sv, "fox"sv, "hare"sv, "rabbit"sv, "goat"sv, "skeever"sv, "mudcrab"sv }) {
-			if (has(part)) {
-				return Kind::kSmall;
-			}
-		}
-		if (has("cow")) {
-			return Kind::kCow;
-		}
-		if (has("horse")) {
-			return Kind::kHorse;
-		}
-		return Kind::kLarge;
-	}
-
 	bool IsAllowed(Kind a_kind)
 	{
 		switch (a_kind) {
@@ -182,6 +119,7 @@ namespace
 			return Settings::children != 0;
 		case Kind::kDog:
 			return Settings::dogs != 0;
+		case Kind::kChicken:
 		case Kind::kSmall:
 			return Settings::smallAnimals != 0;
 		case Kind::kCow:
@@ -249,21 +187,42 @@ namespace
 		return std::uniform_int_distribution<int>{ 1, 100 }(rng) <= a_percent;
 	}
 
-	// Крупные существа намного длиннее человека, и игрок упирается в них дальше от центра
-	float ReachFor(RE::Actor* a_target, Kind a_kind)
+	// Точка касания и дистанция. У NPC и мелких это центр. Крупное существо длинное,
+	// поэтому меряем до ближайшей точки на его "хребте", а не добавляем всю длину
+	// во все стороны (из-за этого столкновение срабатывало за пару шагов).
+	float ReachFor(RE::Actor* a_target, Kind a_kind, const RE::NiPoint3& a_from, RE::NiPoint3& a_point)
 	{
-		const float reach = static_cast<float>(Settings::radius.load());
-		if (a_kind == Kind::kPerson || a_kind == Kind::kChild) {
+		if (IsPerson(a_kind)) {
+			return static_cast<float>(Settings::radiusNpc.load());
+		}
+		float reach = static_cast<float>(Settings::radiusCreature.load());
+		if (!IsLarge(a_kind)) {
 			return reach;
 		}
-		const float half = (a_target->GetBoundMax().y - a_target->GetBoundMin().y) * 0.5f;
-		float extra = std::clamp(half - 30.0f, 0.0f, 350.0f);
-		if (a_kind == Kind::kDragon || a_kind == Kind::kMammoth) {
-			extra = std::max(extra, 180.0f);
+		const auto min = a_target->GetBoundMin();
+		const auto max = a_target->GetBoundMax();
+		const float scale = a_target->GetScale();
+		const float halfLength = (max.y - min.y) * 0.5f * scale;
+		float halfWidth = std::clamp((max.x - min.x) * 0.5f * scale, 0.0f, halfLength > 0.0f ? halfLength : 0.0f);
+		float minGirth = 0.0f;
+		if (a_kind == Kind::kDragon) {
+			minGirth = 90.0f;
+		} else if (a_kind == Kind::kMammoth) {
+			minGirth = 70.0f;
 		} else if (a_kind == Kind::kGiant) {
-			extra = std::max(extra, 40.0f);
+			minGirth = 25.0f;
 		}
-		return reach + extra;
+		const float size = static_cast<float>(Settings::largeSize.load()) / 100.0f;
+		const float spine = std::clamp(halfLength - halfWidth, 0.0f, 300.0f);
+		const float girth = std::max(std::clamp(halfWidth - 30.0f, 0.0f, 120.0f), minGirth);
+
+		const float yaw = a_target->GetAngleZ();
+		const float axisX = std::sin(yaw);
+		const float axisY = std::cos(yaw);
+		const float along = std::clamp((a_from.x - a_point.x) * axisX + (a_from.y - a_point.y) * axisY, -spine, spine);
+		a_point.x += axisX * along;
+		a_point.y += axisY * along;
+		return reach + girth * size;
 	}
 
 	bool IsSeated(RE::Actor* a_actor)
@@ -284,7 +243,8 @@ namespace
 	}
 
 	// Лежащего толкаем импульсом, без броска шанса, не чаще раза в секунду
-	void PushLying(RE::PlayerCharacter* a_player, RE::Actor* a_target, float a_dirX, float a_dirY, Clock::time_point a_now)
+	void PushLying(RE::PlayerCharacter* a_player, RE::Actor* a_target, Kind a_kind, float a_dirX, float a_dirY,
+		Clock::time_point a_now)
 	{
 		if (!Settings::repush) {
 			return;
@@ -294,7 +254,8 @@ namespace
 			return;
 		}
 		last = a_now;
-		const bool pushed = Actors::Impulse(a_target, a_dirX, a_dirY, static_cast<float>(Settings::lyingImpulse.load()));
+		const int impulse = IsPerson(a_kind) ? Settings::lyingImpulseNpc.load() : Settings::lyingImpulseCreature.load();
+		const bool pushed = Actors::Impulse(a_target, a_dirX, a_dirY, static_cast<float>(impulse));
 		if (Settings::debugLog) {
 			SKSE::log::info("Push lying {:08X}: {}", a_target->GetFormID(), pushed);
 		}
@@ -302,8 +263,23 @@ namespace
 		SlowDown(a_player, a_now);
 	}
 
+	void ShakeCameraFor(RE::PlayerCharacter* a_player, Kind a_kind, bool a_sprint)
+	{
+		React::ShakePlayer(a_player, !IsPerson(a_kind), a_sprint);
+	}
+
+	// Шатание NPC или мелкого существа со своим шансом и силой
+	void TryStagger(RE::PlayerCharacter* a_player, RE::Actor* a_target, Kind a_kind)
+	{
+		const bool person = IsPerson(a_kind);
+		if (Roll(person ? Settings::sprintChanceNpc : Settings::sprintChanceCreature)) {
+			const int strength = person ? Settings::sprintStrengthNpc.load() : Settings::sprintStrengthCreature.load();
+			React::Stagger(a_player, a_target, static_cast<float>(strength) / 100.0f);
+		}
+	}
+
 	// Спринт
-	void Hit(RE::PlayerCharacter* a_player, RE::Actor* a_target, Kind a_kind, Clock::time_point a_now)
+	void Hit(RE::PlayerCharacter* a_player, RE::Actor* a_target, Kind a_kind, float a_side, Clock::time_point a_now)
 	{
 		const auto id = a_target->GetFormID();
 		if (a_target->IsInCombat() || !Actors::IsStanding(a_target) || React::IsBusy(a_target) ||
@@ -319,68 +295,100 @@ namespace
 		// крупное существо стоит как стена: шатается только игрок, спринт прерывается
 		if (IsLarge(a_kind)) {
 			React::StaggerPlayer(a_player, a_target, PlayerStaggerFor(a_kind));
+			ShakeCameraFor(a_player, a_kind, true);
 			return;
 		}
 
+		ShakeCameraFor(a_player, a_kind, true);
+		SlowDown(a_player, a_now);
+
+		const bool person = IsPerson(a_kind);
+		if (person) {
+			Sway::Start(true, a_side);
+		}
 		// дети, животные, спутники и стража после падения не дерутся
 		const bool canReact = a_kind == Kind::kPerson && !a_target->IsPlayerTeammate() && !a_target->IsGuard();
-		const bool person = IsPerson(a_kind);
-		const auto targetLevel = a_target->GetLevel();
-		const auto playerLevel = a_player->GetLevel();
 
-		// сильнее игрока и в тяжелой броне: падают оба
-		if (Settings::levelClash && person && targetLevel > playerLevel && Actors::IsWearingHeavy(a_target)) {
+		// NPC сбивает с ног только игрок в тяжелой броне
+		const bool playerHeavy = Actors::IsWearingHeavy(a_player);
+		const bool targetHeavy = person && Actors::IsWearingHeavy(a_target);
+		const int targetLevel = a_target->GetLevel();
+		const int playerLevel = a_player->GetLevel();
+
+		// оба в тяжелой броне и NPC намного выше уровнем: падают оба
+		if (Settings::levelClash && playerHeavy && targetHeavy && targetLevel - playerLevel >= Settings::levelDiff) {
 			if (Settings::debugLog) {
 				SKSE::log::info("Both fall {:08X}: level {} vs {}", id, targetLevel, playerLevel);
 			}
+			repushes[id] = a_now + 500ms;
 			React::Knockdown(a_player, a_target, canReact);
-			Actors::Push(a_target, a_player, static_cast<float>(Settings::force.load()));
+			Actors::Push(a_target, a_player, static_cast<float>(Settings::forceNpc.load()));
 			return;
 		}
 
-		// иначе игрок только слегка пошатывается и бежит дальше
-		React::ShakePlayer(a_player, true);
-		SlowDown(a_player, a_now);
-
-		// NPC слабее игрока падает, равный или более сильный только шатается
-		const bool weaker = !person || targetLevel < playerLevel;
-		const bool fall = weaker && Roll(ChanceFor(a_target));
+		const bool fall = person ? playerHeavy && Roll(ChanceFor(a_target)) : Roll(Settings::chanceCreature);
 		if (Settings::debugLog) {
-			SKSE::log::info("Bump {:08X}: level {} vs {}, fall {}", id, targetLevel, playerLevel, fall);
+			SKSE::log::info("Bump {:08X}: level {} vs {}, player heavy {}, creature {}, fall {}", id, targetLevel,
+				playerLevel, playerHeavy, !person, fall);
 		}
 		if (!fall) {
-			React::Stagger(a_player, a_target);
+			TryStagger(a_player, a_target, a_kind);
 			return;
 		}
 
 		// чтобы толчок лежащего не сработал сразу вслед за падением
-		repushes[id] = a_now + std::chrono::milliseconds(Settings::staggerDelay.load());
+		repushes[id] = a_now + std::chrono::milliseconds(Settings::staggerDelay.load() + 500);
 		if (seated || !person) {
 			React::Knockdown(a_player, a_target, canReact);
 		} else {
-			React::StaggerThenKnockdown(a_player, a_target, canReact);
+			React::StaggerThenKnockdown(a_player, a_target, canReact,
+				static_cast<float>(Settings::sprintStrengthNpc.load()) / 100.0f);
 		}
 	}
 
-	// Обычный бег: только шатание, повторяется пока игрок бежит в NPC
-	void RunHit(RE::PlayerCharacter* a_player, RE::Actor* a_target, Kind a_kind, Clock::time_point a_now)
+	// Обычный бег: шатание; курицы падают; крупные только трясут камеру
+	void RunHit(RE::PlayerCharacter* a_player, RE::Actor* a_target, Kind a_kind, float a_side, Clock::time_point a_now)
 	{
 		const auto id = a_target->GetFormID();
-		if (!Settings::runStagger || IsLarge(a_kind) || a_target->IsInCombat() || !Actors::IsStanding(a_target) ||
-			React::IsBusy(a_target) || (IsSeated(a_target) && !Settings::seated) ||
-			IsPaused(runPausedUntil, id, a_now)) {
+		if (a_target->IsInCombat() || !Actors::IsStanding(a_target) || React::IsBusy(a_target) ||
+			(IsSeated(a_target) && !Settings::seated) || IsPaused(runPausedUntil, id, a_now)) {
+			return;
+		}
+		const bool fall = (a_kind == Kind::kChicken && Settings::chickenRunFall) ||
+		                  (a_kind == Kind::kSmall && Settings::smallRunFall);
+		if (!fall && !Settings::runStagger) {
 			return;
 		}
 		runPausedUntil[id] = a_now + std::chrono::seconds(Settings::runCooldown.load());
-		if (!Roll(Settings::runChance)) {
+
+		if (IsLarge(a_kind)) {
+			ShakeCameraFor(a_player, a_kind, false);
+			return;
+		}
+		if (fall) {
+			if (Settings::debugLog) {
+				SKSE::log::info("Run fall {:08X}", id);
+			}
+			ShakeCameraFor(a_player, a_kind, false);
+			repushes[id] = a_now + 500ms;
+			React::Knockdown(a_player, a_target, false);
+			return;
+		}
+
+		const bool person = IsPerson(a_kind);
+		if (!Roll(person ? Settings::runChanceNpc : Settings::runChanceCreature)) {
 			return;
 		}
 		if (Settings::debugLog) {
 			SKSE::log::info("Run bump {:08X}", id);
 		}
-		React::ShakePlayer(a_player, false);
+		ShakeCameraFor(a_player, a_kind, false);
+		if (person) {
+			Sway::Start(false, a_side);
+		}
 		SlowDown(a_player, a_now);
-		React::Stagger(a_player, a_target, static_cast<float>(Settings::runStrength.load()) / 100.0f);
+		const int strength = person ? Settings::runStrengthNpc.load() : Settings::runStrengthCreature.load();
+		React::Stagger(a_player, a_target, static_cast<float>(strength) / 100.0f);
 	}
 
 	// Где тело на самом деле: у лежащего позиция ссылки отстает от ragdoll
@@ -429,12 +437,9 @@ namespace
 			}
 
 			const bool lying = Actors::IsLyingRagdoll(target);
-			const auto pos = BodyPosition(target, lying);
-			const float dx = pos.x - origin.x;
-			const float dy = pos.y - origin.y;
-			const float distance = std::sqrt(dx * dx + dy * dy);
+			auto pos = BodyPosition(target, lying);
 			// сначала дешевая проверка расстояния, потом ключевые слова
-			if (distance > 600.0f || distance < 1.0f || std::abs(pos.z - origin.z) > 100.0f) {
+			if (std::hypot(pos.x - origin.x, pos.y - origin.y) > 800.0f || std::abs(pos.z - origin.z) > 100.0f) {
 				continue;
 			}
 			if (target->IsDead() || target->IsGhost() || target->IsOnMount() || target->IsBeingRidden() ||
@@ -442,23 +447,28 @@ namespace
 				continue;
 			}
 			const auto kind = KindOf(target);
-			if (!IsAllowed(kind)) {
+			if (!IsAllowed(kind) || !running) {
 				continue;
 			}
-			if (!running || distance > ReachFor(target, kind) ||
-				(dx * forwardX + dy * forwardY) / distance < 0.5f) {  // не впереди
+			const float reach = ReachFor(target, kind, origin, pos);
+			const float dx = pos.x - origin.x;
+			const float dy = pos.y - origin.y;
+			const float distance = std::sqrt(dx * dx + dy * dy);
+			if (distance < 1.0f || distance > reach || (dx * forwardX + dy * forwardY) / distance < 0.5f) {  // не впереди
 				continue;
 			}
+			// > 0: тот, в кого врезались, справа от игрока
+			const float side = (dx * forwardY - dy * forwardX) / distance;
 			if (lying) {
 				if (!IsLarge(kind)) {
-					PushLying(a_player, target, dx / distance, dy / distance, now);
+					PushLying(a_player, target, kind, dx / distance, dy / distance, now);
 				}
 			} else if (inCombat) {
 				continue;
 			} else if (sprinting) {
-				Hit(a_player, target, kind, now);
+				Hit(a_player, target, kind, side, now);
 			} else {
-				RunHit(a_player, target, kind, now);
+				RunHit(a_player, target, kind, side, now);
 			}
 		}
 	}
@@ -481,6 +491,7 @@ namespace Bump
 	{
 		REL::Relocation<std::uintptr_t> vtbl{ RE::VTABLE_PlayerCharacter[0] };
 		PlayerUpdateHook::func = vtbl.write_vfunc(0xAD, PlayerUpdateHook::thunk);
+		Sway::Install();
 		SKSE::log::info("Player update hook installed");
 	}
 
@@ -493,6 +504,7 @@ namespace Bump
 		playerMoved = {};
 		slowApplied = 0.0f;  // значения игрока придут из сейва
 		React::Reset();
+		Sway::Reset();
 	}
 
 	void BeforeSave()
