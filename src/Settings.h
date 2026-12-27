@@ -22,12 +22,23 @@
 	X(slow, "Slow", 1, 0, 1)                          \
 	X(slowPercent, "SlowPercent", 30, 5, 60)          \
 	X(slowMs, "SlowMs", 500, 100, 1500)               \
+	/* легкое шатание игрока (тряска камеры) */       \
+	X(playerShake, "PlayerShake", 1, 0, 1)            \
+	X(shakeRun, "ShakeRun", 15, 0, 100)               \
+	X(shakeSprint, "ShakeSprint", 40, 0, 100)         \
+	X(shakeMs, "ShakeMs", 250, 50, 1000)              \
+	/* шатание игрока о крупных существ, % */         \
+	X(pushDragon, "PlayerStaggerDragon", 100, 0, 100) \
+	X(pushGiant, "PlayerStaggerGiant", 100, 0, 100)   \
+	X(pushMammoth, "PlayerStaggerMammoth", 100, 0, 100) \
+	X(pushHorker, "PlayerStaggerHorker", 70, 0, 100)  \
+	X(pushBeast, "PlayerStaggerBearTroll", 60, 0, 100) \
+	X(pushCow, "PlayerStaggerCow", 50, 0, 100)        \
+	X(pushHorse, "PlayerStaggerHorse", 50, 0, 100)    \
+	X(pushOther, "PlayerStaggerOther", 30, 0, 100)    \
 	/* уровень + тяжелая броня */                     \
 	X(levelClash, "LevelClash", 1, 0, 1)              \
-	/* броня */                                       \
-	X(armorMode, "ArmorMode", 1, 0, 1)                \
 	X(staggerDelay, "StaggerDelayMs", 400, 0, 1500)   \
-	X(seatedLight, "SeatedFallWithoutHeavy", 1, 0, 1) \
 	/* обычный бег */                                 \
 	X(runStagger, "RunStagger", 1, 0, 1)              \
 	X(runChance, "RunStaggerChance", 100, 0, 100)     \
@@ -35,11 +46,12 @@
 	X(runCooldown, "RunCooldown", 1, 1, 10)           \
 	/* реплика после падения */                       \
 	X(getUpLine, "GetUpLine", 1, 0, 1)                \
-	X(lineChance, "GetUpLineChance", 100, 0, 100)     \
-	X(lineDelay, "GetUpLineDelayMs", 500, 0, 3000)    \
-	/* звук столкновения */                           \
+	/* звуки */                                       \
 	X(sound, "Sound", 1, 0, 1)                        \
-	X(soundVolume, "SoundVolume", 80, 0, 100)         \
+	X(staggerSound, "StaggerSound", 0, 0, 2)          \
+	X(staggerVolume, "StaggerSoundVolume", 70, 0, 100) \
+	X(ragdollSound, "RagdollSound", 2, 0, 2)          \
+	X(ragdollVolume, "RagdollSoundVolume", 90, 0, 100) \
 	/* шансы */                                       \
 	X(chanceCowardly, "ChanceCowardly", 100, 0, 100)  \
 	X(chanceNormal, "ChanceNormal", 65, 0, 100)       \
@@ -47,7 +59,6 @@
 	X(strongLevel, "StrongLevel", 25, 1, 100)         \
 	/* после падения */                               \
 	X(reactions, "Reactions", 1, 0, 1)                \
-	X(vanillaBrawl, "VanillaBrawl", 1, 0, 1)          \
 	X(fightCowardly, "FightCowardly", 0, 0, 100)      \
 	X(fightNormal, "FightNormal", 50, 0, 100)         \
 	X(fightBrave, "FightBrave", 100, 0, 100)          \

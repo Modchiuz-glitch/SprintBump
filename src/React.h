@@ -1,16 +1,20 @@
 #pragma once
 
-// Все, что происходит после столкновения: шатание, отложенное падение,
-// бегство и кулачный бой.
+// Все, что происходит после столкновения: шатание, падение, звуки,
+// реплики, бегство и кулачная дуэль.
 namespace React
 {
+	// NPC шатается (сидящих и занятых сначала поднимает)
 	void Stagger(RE::PlayerCharacter* a_player, RE::Actor* a_target, float a_magnitude = 0.5f);
-	void PlayBump(RE::Actor* a_target);       // звук удара о NPC
+	// Игрок шатается от крупного существа; спринт прерывается
+	void StaggerPlayer(RE::PlayerCharacter* a_player, RE::Actor* a_from, float a_magnitude);
+	// Легкая имитация шатания игрока (тряска камеры), спринт не прерывается
+	void ShakePlayer(RE::PlayerCharacter* a_player, bool a_sprint);
+	void PlayImpact(RE::Actor* a_target, bool a_ragdoll);
 	void Knockdown(RE::PlayerCharacter* a_player, RE::Actor* a_target, bool a_canReact);
 	void StaggerThenKnockdown(RE::PlayerCharacter* a_player, RE::Actor* a_target, bool a_canReact);
-	bool IsBusy(RE::Actor* a_target);          // уже шатается и скоро упадет
-	bool IsOnlyBrawl(RE::PlayerCharacter* a_player);  // бой состоит только из нашей драки
-	void SayLater(RE::Actor* a_actor);         // реплика "смотри куда идешь" с паузой
+	bool IsBusy(RE::Actor* a_target);                 // уже шатается и скоро упадет
+	bool IsOnlyBrawl(RE::PlayerCharacter* a_player);  // бой состоит только из нашей дуэли
 	void Update(RE::PlayerCharacter* a_player);
 	void Reset();
 }

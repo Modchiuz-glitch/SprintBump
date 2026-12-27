@@ -39,12 +39,20 @@ namespace
 		Slider("Шанс шатания##run", Settings::runChance, 0, 100, "%d%%");
 		Slider("Сила шатания##run", Settings::runStrength, 0, 100, "%d%%");
 
-		ImGuiMCP::SeparatorText("Звук столкновения");
-		Toggle("Звук удара", Settings::sound);
-		Slider("Громкость", Settings::soundVolume, 0, 100, "%d%%");
-		if (ImGuiMCP::Button("Проверить звук")) {
+		ImGuiMCP::SeparatorText("Звуки (0 - кулак, 1 - булава, 2 - молот)");
+		Toggle("Звуки включены", Settings::sound);
+		Slider("Звук шатания", Settings::staggerSound, 0, 2);
+		Slider("Громкость шатания", Settings::staggerVolume, 0, 100, "%d%%");
+		if (ImGuiMCP::Button("Проверить шатание")) {
 			if (const auto player = RE::PlayerCharacter::GetSingleton()) {
-				React::PlayBump(player);
+				React::PlayImpact(player, false);
+			}
+		}
+		Slider("Звук падения", Settings::ragdollSound, 0, 2);
+		Slider("Громкость падения", Settings::ragdollVolume, 0, 100, "%d%%");
+		if (ImGuiMCP::Button("Проверить падение")) {
+			if (const auto player = RE::PlayerCharacter::GetSingleton()) {
+				React::PlayImpact(player, true);
 			}
 		}
 
@@ -53,13 +61,17 @@ namespace
 		Slider("Насколько", Settings::slowPercent, 5, 60, "%d%%");
 		Slider("Длительность", Settings::slowMs, 100, 1500, "%d мс");
 
-		ImGuiMCP::SeparatorText("Броня");
-		Toggle("Зависит от брони игрока", Settings::armorMode);
-		Slider("Тяжелая: шатание до падения", Settings::staggerDelay, 0, 1500, "%d мс");
-		Toggle("Сидящих ронять и без тяжелой брони", Settings::seatedLight);
-		Toggle("Врезался в тяжелую броню выше уровнем - падаешь", Settings::levelClash);
+		ImGuiMCP::SeparatorText("Легкое шатание игрока (камера)");
+		Toggle("Включено", Settings::playerShake);
+		Slider("Сила при беге", Settings::shakeRun, 0, 100, "%d%%");
+		Slider("Сила на спринте", Settings::shakeSprint, 0, 100, "%d%%");
+		Slider("Длительность##shake", Settings::shakeMs, 50, 1000, "%d мс");
 
-		ImGuiMCP::SeparatorText("Шанс сработать");
+		ImGuiMCP::SeparatorText("Спринт: уровень и броня");
+		Toggle("NPC выше уровнем в тяжелой броне: падают оба", Settings::levelClash);
+		Slider("Шатание NPC перед падением", Settings::staggerDelay, 0, 1500, "%d мс");
+
+		ImGuiMCP::SeparatorText("Шанс уронить того, кто слабее");
 		Slider("Трусливые##chance", Settings::chanceCowardly, 0, 100, "%d%%");
 		Slider("Обычные##chance", Settings::chanceNormal, 0, 100, "%d%%");
 		Slider("Смелые и сильные##chance", Settings::chanceStrong, 0, 100, "%d%%");
@@ -80,21 +92,28 @@ namespace
 		Toggle("Курицы, лисы, зайцы, козы и т.п.", Settings::smallAnimals);
 		Toggle("Собаки", Settings::dogs);
 
-		ImGuiMCP::SeparatorText("Крупные (только шатаются на спринте)");
+		ImGuiMCP::SeparatorText("Крупные (шатается только игрок)");
 		Toggle("Коровы", Settings::cows);
 		Toggle("Лошади", Settings::horses);
 		Toggle("Остальные крупные", Settings::largeCreatures);
+
+		ImGuiMCP::SeparatorText("Сила шатания игрока о крупных");
+		Slider("Дракон", Settings::pushDragon, 0, 100, "%d%%");
+		Slider("Великан", Settings::pushGiant, 0, 100, "%d%%");
+		Slider("Мамонт", Settings::pushMammoth, 0, 100, "%d%%");
+		Slider("Хоркер", Settings::pushHorker, 0, 100, "%d%%");
+		Slider("Медведь, тролль, саблезуб", Settings::pushBeast, 0, 100, "%d%%");
+		Slider("Корова", Settings::pushCow, 0, 100, "%d%%");
+		Slider("Лошадь", Settings::pushHorse, 0, 100, "%d%%");
+		Slider("Прочие", Settings::pushOther, 0, 100, "%d%%");
 	}
 
 	void __stdcall RenderReactions()
 	{
 		Toggle("NPC реагируют после падения", Settings::reactions);
-		Toggle("Ванильный кулачный бой (brawl)", Settings::vanillaBrawl);
 
 		ImGuiMCP::SeparatorText("Реплика после вставания");
-		Toggle("Встав, говорят \"смотри куда идешь\"", Settings::getUpLine);
-		Slider("Шанс реплики", Settings::lineChance, 0, 100, "%d%%");
-		Slider("Пауза после вставания", Settings::lineDelay, 0, 3000, "%d мс");
+		Toggle("Встав, сразу говорят реплику", Settings::getUpLine);
 
 		ImGuiMCP::SeparatorText("Шанс полезть в драку");
 		Slider("Трусливые##fight", Settings::fightCowardly, 0, 100, "%d%%");
