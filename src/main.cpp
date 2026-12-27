@@ -43,6 +43,6 @@ SKSEPluginLoad(const SKSE::LoadInterface* a_skse)
 {
 	SKSE::Init(a_skse);
 	SetupLog();
-	SKSE::log::info("SprintBump 1.2 loaded");
+	SKSE::log::info("SprintBump 1.3 loaded");
 	return SKSE::GetMessagingInterface()->RegisterListener(OnMessage);
 }

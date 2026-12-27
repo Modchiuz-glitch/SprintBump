@@ -20,6 +20,8 @@ namespace
 
 	// Когда игрок в последний раз касался NPC: шанс бросается один раз за столкновение
 	std::unordered_map<RE::FormID, Clock::time_point> contacts;
+	// То же самое для обычного бега, чтобы он не мешал спринту
+	std::unordered_map<RE::FormID, Clock::time_point> runContacts;
 	// Когда лежащего толкали в последний раз
 	std::unordered_map<RE::FormID, Clock::time_point> repushes;
 
@@ -70,17 +72,36 @@ namespace
 	}
 
 	// Общее состояние игрока. Бой проверяется отдельно.
-	bool PlayerIsSprinting(RE::PlayerCharacter* a_player)
+	bool PlayerCanBump(RE::PlayerCharacter* a_player)
 	{
 		const auto ui = RE::UI::GetSingleton();
 		if (!ui || ui->GameIsPaused() || ui->IsMenuOpen(RE::DialogueMenu::MENU_NAME)) {
 			return false;  // меню или диалог
 		}
 		const auto state = a_player->AsActorState();
-		return state->IsSprinting() &&
-		       !state->IsSneaking() &&
+		return !state->IsSneaking() &&
 		       !a_player->IsDead() &&
 		       Actors::IsStanding(a_player);
+	}
+
+	// Обычный бег: не шаг и клавиша (стик) движения нажата.
+	// a_yaw получает направление движения.
+	bool PlayerIsRunning(RE::PlayerCharacter* a_player, float& a_yaw)
+	{
+		const auto controls = RE::PlayerControls::GetSingleton();
+		if (!controls || a_player->AsActorState()->IsWalking()) {
+			return false;
+		}
+		const auto input = controls->data.moveInputVec;
+		if (input.x * input.x + input.y * input.y < 0.36f) {
+			return false;  // стоит или чуть наклоняет стик
+		}
+		// от первого лица и с оружием в руках персонаж может бежать боком и назад
+		const auto camera = RE::PlayerCamera::GetSingleton();
+		if ((camera && camera->IsInFirstPerson()) || a_player->AsActorState()->IsWeaponDrawn()) {
+			a_yaw += std::atan2(input.x, input.y);
+		}
+		return true;
 	}
 
 	bool IsWearingHeavy(RE::PlayerCharacter* a_player)
@@ -128,6 +149,7 @@ namespace
 			if (Settings::repush && a_now - last > 1s) {
 				last = a_now;
 				contacts[id] = a_now;
+				React::PlayBump(a_target);
 				Actors::Push(a_player, a_target, static_cast<float>(Settings::force.load()));
 			}
 			return;
@@ -164,6 +186,10 @@ namespace
 		const bool canReact = a_kind == Kind::kPerson && !a_target->IsPlayerTeammate() && !a_target->IsGuard();
 		const bool heavy = !Settings::armorMode || IsWearingHeavy(a_player);
 
+		if (!seated || heavy || Settings::seatedLight) {
+			React::PlayBump(a_target);
+		}
+
 		if (seated) {
 			// из мебели шатание не проигрывается
 			if (heavy || Settings::seatedLight) {
@@ -178,9 +204,42 @@ namespace
 		}
 	}
 
+	// Обычный бег: только шатание, без падения
+	void RunHit(RE::PlayerCharacter* a_player, RE::Actor* a_target, Clock::time_point a_now)
+	{
+		if (a_target->IsInCombat() || !Actors::IsStanding(a_target) || React::IsBusy(a_target) ||
+			a_target->AsActorState()->GetSitSleepState() != RE::SIT_SLEEP_STATE::kNormal) {
+			return;
+		}
+		const auto id = a_target->GetFormID();
+		const auto pause = std::chrono::seconds(Settings::cooldown.load());
+
+		// только что был толчок на спринте
+		if (const auto it = contacts.find(id); it != contacts.end() && a_now - it->second <= pause) {
+			return;
+		}
+
+		auto& lastContact = runContacts[id];
+		const bool newContact = a_now - lastContact > pause;
+		lastContact = a_now;
+		if (!newContact || !Roll(Settings::runChance)) {
+			return;
+		}
+		if (Settings::debugLog) {
+			SKSE::log::info("Run bump {:08X}", id);
+		}
+		React::PlayBump(a_target);
+		React::Stagger(a_player, a_target, static_cast<float>(Settings::runStrength.load()) / 100.0f);
+	}
+
 	void CheckContacts(RE::PlayerCharacter* a_player)
 	{
-		if (!Settings::enabled || !PlayerIsSprinting(a_player)) {
+		if (!Settings::enabled || !PlayerCanBump(a_player)) {
+			return;
+		}
+		float yaw = a_player->data.angle.z;
+		const bool sprinting = a_player->AsActorState()->IsSprinting();
+		if (!sprinting && (!Settings::runStagger || !PlayerIsRunning(a_player, yaw))) {
 			return;
 		}
 		// в настоящем бою мод выключен; в кулачной драке можно толкать только лежащих
@@ -194,7 +253,6 @@ namespace
 		}
 
 		const auto origin = a_player->GetPosition();
-		const float yaw = a_player->data.angle.z;
 		const float forwardX = std::sin(yaw);
 		const float forwardY = std::cos(yaw);
 		const auto now = Clock::now();
@@ -225,7 +283,11 @@ namespace
 			if (!IsAllowed(kind) || distance > ReachFor(target, kind)) {
 				continue;
 			}
-			Hit(a_player, target, kind, inCombat, now);
+			if (sprinting) {
+				Hit(a_player, target, kind, inCombat, now);
+			} else if (!inCombat) {
+				RunHit(a_player, target, now);
+			}
 		}
 	}
 
@@ -253,6 +315,7 @@ namespace Bump
 	void Reset()
 	{
 		contacts.clear();
+		runContacts.clear();
 		repushes.clear();
 		React::Reset();
 	}

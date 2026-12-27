@@ -21,6 +21,17 @@
 	X(armorMode, "ArmorMode", 1, 0, 1)                \
 	X(staggerDelay, "StaggerDelayMs", 400, 0, 1500)   \
 	X(seatedLight, "SeatedFallWithoutHeavy", 1, 0, 1) \
+	/* обычный бег */                                 \
+	X(runStagger, "RunStagger", 1, 0, 1)              \
+	X(runChance, "RunStaggerChance", 100, 0, 100)     \
+	X(runStrength, "RunStaggerStrength", 25, 0, 100)  \
+	/* реплика после падения */                       \
+	X(getUpLine, "GetUpLine", 1, 0, 1)                \
+	X(lineChance, "GetUpLineChance", 100, 0, 100)     \
+	X(lineDelay, "GetUpLineDelayMs", 500, 0, 3000)    \
+	/* звук столкновения */                           \
+	X(sound, "Sound", 1, 0, 1)                        \
+	X(soundVolume, "SoundVolume", 80, 0, 100)         \
 	/* шансы */                                       \
 	X(chanceCowardly, "ChanceCowardly", 100, 0, 100)  \
 	X(chanceNormal, "ChanceNormal", 65, 0, 100)       \

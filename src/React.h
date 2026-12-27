@@ -4,7 +4,8 @@
 // бегство и кулачный бой.
 namespace React
 {
-	void Stagger(RE::PlayerCharacter* a_player, RE::Actor* a_target);
+	void Stagger(RE::PlayerCharacter* a_player, RE::Actor* a_target, float a_magnitude = 0.5f);
+	void PlayBump(RE::Actor* a_target);       // звук удара о NPC
 	void Knockdown(RE::PlayerCharacter* a_player, RE::Actor* a_target, bool a_canReact);
 	void StaggerThenKnockdown(RE::PlayerCharacter* a_player, RE::Actor* a_target, bool a_canReact);
 	bool IsBusy(RE::Actor* a_target);          // уже шатается и скоро упадет

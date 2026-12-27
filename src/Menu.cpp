@@ -32,6 +32,15 @@ namespace
 		Slider("Дистанция столкновения", Settings::radius, 40, 160);
 		Slider("Пауза для одного NPC", Settings::cooldown, 1, 30, "%d сек");
 
+		ImGuiMCP::SeparatorText("Обычный бег (без спринта)");
+		Toggle("NPC шатаются от обычного бега", Settings::runStagger);
+		Slider("Шанс шатания##run", Settings::runChance, 0, 100, "%d%%");
+		Slider("Сила шатания##run", Settings::runStrength, 0, 100, "%d%%");
+
+		ImGuiMCP::SeparatorText("Звук столкновения");
+		Toggle("Звук удара", Settings::sound);
+		Slider("Громкость", Settings::soundVolume, 0, 100, "%d%%");
+
 		ImGuiMCP::SeparatorText("Броня");
 		Toggle("Зависит от брони игрока", Settings::armorMode);
 		Slider("Тяжелая: шатание до падения", Settings::staggerDelay, 0, 1500, "%d мс");
@@ -64,6 +73,11 @@ namespace
 	void __stdcall RenderReactions()
 	{
 		Toggle("NPC реагируют после падения", Settings::reactions);
+
+		ImGuiMCP::SeparatorText("Реплика после вставания");
+		Toggle("Встав, говорят \"смотри куда идешь\"", Settings::getUpLine);
+		Slider("Шанс реплики", Settings::lineChance, 0, 100, "%d%%");
+		Slider("Пауза после вставания", Settings::lineDelay, 0, 3000, "%d мс");
 
 		ImGuiMCP::SeparatorText("Шанс полезть в драку");
 		Slider("Трусливые##fight", Settings::fightCowardly, 0, 100, "%d%%");
