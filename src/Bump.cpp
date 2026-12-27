@@ -13,19 +13,86 @@ namespace
 		kPerson,
 		kChild,
 		kDog,
-		kCow,
+		kSmall,  // падает
+		kCow,    // крупные: только шатаются на спринте
 		kHorse,
-		kCreature
+		kLarge
 	};
 
-	// Раньше этого момента NPC не реагирует: отдельно на спринт и на бег.
-	// Время считается от самой реакции, а не от последнего касания.
-	std::unordered_map<RE::FormID, Clock::time_point> nextSprint;
-	std::unordered_map<RE::FormID, Clock::time_point> nextRun;
-	// Последний кадр, когда игрок в движении касался NPC
-	std::unordered_map<RE::FormID, Clock::time_point> touches;
+	// До какого момента NPC не реагирует на спринт и на обычный бег
+	std::unordered_map<RE::FormID, Clock::time_point> pausedUntil;
+	std::unordered_map<RE::FormID, Clock::time_point> runPausedUntil;
 	// Когда лежащего толкали в последний раз
 	std::unordered_map<RE::FormID, Clock::time_point> repushes;
+
+	// Фактическое движение: позиция в прошлый замер
+	struct Track
+	{
+		RE::NiPoint3      pos;
+		Clock::time_point time{};
+		float             vx{ 0.0f };
+		float             vy{ 0.0f };
+	};
+	std::unordered_map<RE::FormID, Track> tracks;
+	Clock::time_point                     playerMoved{};
+	float                                 playerYaw{ 0.0f };
+
+	float             slowApplied{ 0.0f };
+	Clock::time_point slowUntil{};
+
+	constexpr float kRunSpeed = 170.0f;     // быстрее шага
+	constexpr float kNpcRunSpeed = 220.0f;
+
+	// Скорость по горизонтали, замер не чаще раза в 50 мс
+	const Track& Measure(RE::Actor* a_actor, Clock::time_point a_now)
+	{
+		auto& track = tracks[a_actor->GetFormID()];
+		const auto pos = a_actor->GetPosition();
+		const float dt = std::chrono::duration<float>(a_now - track.time).count();
+		if (dt >= 0.05f) {
+			const bool fresh = dt < 0.3f;
+			track.vx = fresh ? (pos.x - track.pos.x) / dt : 0.0f;
+			track.vy = fresh ? (pos.y - track.pos.y) / dt : 0.0f;
+			if (std::hypot(track.vx, track.vy) > 2000.0f) {  // телепорт
+				track.vx = track.vy = 0.0f;
+			}
+			track.pos = pos;
+			track.time = a_now;
+		}
+		return track;
+	}
+
+	// SpeedMult применяется только после пересчета веса
+	void ModSpeed(RE::PlayerCharacter* a_player, float a_delta)
+	{
+		const auto values = a_player->AsActorValueOwner();
+		values->ModActorValue(RE::ActorValue::kSpeedMult, a_delta);
+		values->ModActorValue(RE::ActorValue::kCarryWeight, 0.1f);
+		values->ModActorValue(RE::ActorValue::kCarryWeight, -0.1f);
+	}
+
+	void SlowDown(RE::PlayerCharacter* a_player, Clock::time_point a_now)
+	{
+		if (!Settings::slow) {
+			return;
+		}
+		slowUntil = a_now + std::chrono::milliseconds(Settings::slowMs.load());
+		if (slowApplied == 0.0f) {
+			slowApplied = static_cast<float>(Settings::slowPercent.load());
+			ModSpeed(a_player, -slowApplied);
+		}
+	}
+
+	void RestoreSpeed(RE::PlayerCharacter* a_player)
+	{
+		if (slowApplied != 0.0f) {
+			ModSpeed(a_player, slowApplied);
+			slowApplied = 0.0f;
+		}
+	}
+
+	bool IsPerson(Kind a_kind) { return a_kind == Kind::kPerson || a_kind == Kind::kChild; }
+	bool IsLarge(Kind a_kind) { return a_kind == Kind::kCow || a_kind == Kind::kHorse || a_kind == Kind::kLarge; }
 
 	Kind KindOf(RE::Actor* a_actor)
 	{
@@ -41,16 +108,22 @@ namespace
 		}
 		std::string name = race->formEditorID.c_str();
 		std::ranges::transform(name, name.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-		if (name.find("dog") != std::string::npos) {
+		const auto has = [&](std::string_view a_part) { return name.find(a_part) != std::string::npos; };
+		if (has("dog")) {
 			return Kind::kDog;
 		}
-		if (name.find("cow") != std::string::npos) {
+		for (const auto part : { "chicken"sv, "fox"sv, "hare"sv, "rabbit"sv, "goat"sv, "skeever"sv, "mudcrab"sv }) {
+			if (has(part)) {
+				return Kind::kSmall;
+			}
+		}
+		if (has("cow")) {
 			return Kind::kCow;
 		}
-		if (name.find("horse") != std::string::npos) {
+		if (has("horse")) {
 			return Kind::kHorse;
 		}
-		return Kind::kCreature;
+		return Kind::kLarge;
 	}
 
 	bool IsAllowed(Kind a_kind)
@@ -61,13 +134,15 @@ namespace
 		case Kind::kChild:
 			return Settings::children != 0;
 		case Kind::kDog:
-			return Settings::dogs;
+			return Settings::dogs != 0;
+		case Kind::kSmall:
+			return Settings::smallAnimals != 0;
 		case Kind::kCow:
-			return Settings::cows;
+			return Settings::cows != 0;
 		case Kind::kHorse:
-			return Settings::horses;
-		case Kind::kCreature:
-			return Settings::otherCreatures;
+			return Settings::horses != 0;
+		case Kind::kLarge:
+			return Settings::largeCreatures != 0;
 		default:
 			return false;
 		}
@@ -86,85 +161,28 @@ namespace
 		       Actors::IsStanding(a_player);
 	}
 
-	// Настоящее перемещение игрока: клавиши могут "залипать", а позиция не врет
-	RE::NiPoint3      lastPosition;
-	Clock::time_point lastSample{};
-	Clock::time_point lastFast{};
-
-	void TrackMovement(RE::PlayerCharacter* a_player, Clock::time_point a_now)
+	// Игрок действительно бежит: фактически двигался в последние полсекунды,
+	// клавиша (стик) движения нажата и это не шаг. Стоящий на месте не проходит.
+	bool PlayerIsRunning(RE::PlayerCharacter* a_player, Clock::time_point a_now)
 	{
-		const std::chrono::duration<float> passed = a_now - lastSample;
-		if (passed.count() < 0.05f) {
-			return;
+		const auto& track = Measure(a_player, a_now);
+		if (std::hypot(track.vx, track.vy) > kRunSpeed) {
+			playerMoved = a_now;
+			playerYaw = std::atan2(track.vx, track.vy);  // куда движемся на самом деле
 		}
-		const auto position = a_player->GetPosition();
-		const float dx = position.x - lastPosition.x;
-		const float dy = position.y - lastPosition.y;
-		const float speed = std::sqrt(dx * dx + dy * dy) / passed.count();
-		if (passed.count() < 0.5f && speed > 150.0f && speed < 2000.0f) {  // быстрее шага, не телепорт
-			lastFast = a_now;
-		}
-		lastPosition = position;
-		lastSample = a_now;
-	}
-
-	// Игрок сам движется не шагом. a_yaw получает направление движения.
-	bool PlayerIsMoving(RE::PlayerCharacter* a_player, float& a_yaw)
-	{
 		const auto controls = RE::PlayerControls::GetSingleton();
-		const auto state = a_player->AsActorState();
-		const auto& bits = state->actorState1;
-		if (!controls || state->IsWalking() ||
-			!(bits.movingForward || bits.movingBack || bits.movingLeft || bits.movingRight)) {
+		if (!controls || a_player->AsActorState()->IsWalking()) {
 			return false;
 		}
 		const auto input = controls->data.moveInputVec;
-		if (input.x * input.x + input.y * input.y < 0.36f) {
-			return false;  // стоит или чуть наклоняет стик
-		}
-		// от первого лица и с оружием в руках персонаж может бежать боком и назад
-		const auto camera = RE::PlayerCamera::GetSingleton();
-		if ((camera && camera->IsInFirstPerson()) || state->IsWeaponDrawn()) {
-			a_yaw += std::atan2(input.x, input.y);
-		}
-		return true;
+		const bool pressed = a_player->AsActorState()->IsSprinting() || input.x * input.x + input.y * input.y >= 0.36f;
+		return pressed && a_now - playerMoved < 500ms;
 	}
 
-	// Куры, лисы, зайцы и прочая мелочь: только они из животных падают
-	bool IsSmallAnimal(RE::Actor* a_actor, Kind a_kind)
+	// Тот, кто врезался, падает, если второй выше уровнем и в тяжелой броне
+	bool Outclasses(RE::Actor* a_other, RE::Actor* a_runner)
 	{
-		if (a_kind != Kind::kCreature) {
-			return false;  // собаки, коровы и лошади считаются крупными
-		}
-		const auto race = a_actor->GetRace();
-		std::string name = race ? race->formEditorID.c_str() : "";
-		std::ranges::transform(name, name.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-		for (const auto small : { "chicken", "fox", "hare", "rabbit", "skeever", "mudcrab" }) {
-			if (name.find(small) != std::string::npos) {
-				return true;
-			}
-		}
-		const float height = a_actor->GetBoundMax().z - a_actor->GetBoundMin().z;
-		return height > 0.0f && height <= 70.0f;
-	}
-
-	// У лежащего позиция NPC отстает от тела, поэтому берем таз модели
-	RE::NiPoint3 BodyPosition(RE::Actor* a_actor)
-	{
-		if (const auto root = a_actor->Get3D()) {
-			static const RE::BSFixedString pelvis{ "NPC Pelvis [Pelv]" };
-			if (const auto node = root->GetObjectByName(pelvis)) {
-				return node->world.translate;
-			}
-			return root->worldBound.center;
-		}
-		return a_actor->GetPosition();
-	}
-
-	bool IsWearingHeavy(RE::PlayerCharacter* a_player)
-	{
-		const auto armor = a_player->GetWornArmor(RE::BGSBipedObjectForm::BipedObjectSlot::kBody);
-		return armor && armor->IsHeavyArmor();
+		return Settings::levelClash && a_other->GetLevel() > a_runner->GetLevel() && Actors::IsWearingHeavy(a_other);
 	}
 
 	int ChanceFor(RE::Actor* a_target)
@@ -196,49 +214,73 @@ namespace
 		return reach + std::clamp(half - 30.0f, 0.0f, 100.0f);
 	}
 
-	// Толчок на спринте
-	void Hit(RE::PlayerCharacter* a_player, RE::Actor* a_target, Kind a_kind, bool a_inBrawl, Clock::time_point a_now)
+	bool IsSeated(RE::Actor* a_actor)
+	{
+		return a_actor->AsActorState()->GetSitSleepState() != RE::SIT_SLEEP_STATE::kNormal;
+	}
+
+	void StartPause(RE::FormID a_id, Clock::time_point a_now)
+	{
+		pausedUntil[a_id] = a_now + std::chrono::seconds(Settings::cooldown.load());
+		runPausedUntil[a_id] = a_now + std::chrono::seconds(Settings::runCooldown.load());
+	}
+
+	bool IsPaused(const std::unordered_map<RE::FormID, Clock::time_point>& a_map, RE::FormID a_id, Clock::time_point a_now)
+	{
+		const auto it = a_map.find(a_id);
+		return it != a_map.end() && a_now < it->second;
+	}
+
+	// Лежащего толкаем импульсом, без броска шанса, не чаще раза в секунду
+	void PushLying(RE::PlayerCharacter* a_player, RE::Actor* a_target, float a_dirX, float a_dirY, Clock::time_point a_now)
+	{
+		if (!Settings::repush) {
+			return;
+		}
+		auto& last = repushes[a_target->GetFormID()];
+		if (a_now - last <= 1s) {
+			return;
+		}
+		last = a_now;
+		const bool pushed = Actors::Impulse(a_target, a_dirX, a_dirY, static_cast<float>(Settings::lyingImpulse.load()));
+		if (Settings::debugLog) {
+			SKSE::log::info("Push lying {:08X}: {}", a_target->GetFormID(), pushed);
+		}
+		React::PlayBump(a_target);
+		SlowDown(a_player, a_now);
+	}
+
+	// Игрок врезался в более сильного в тяжелой броне и падает сам
+	void KnockPlayer(RE::PlayerCharacter* a_player, RE::Actor* a_target, Clock::time_point a_now)
+	{
+		StartPause(a_target->GetFormID(), a_now);
+		React::PlayBump(a_target);
+		Actors::Push(a_target, a_player, static_cast<float>(Settings::force.load()));
+		React::SayLater(a_target);
+		if (Settings::debugLog) {
+			SKSE::log::info("Player knocked down by {:08X}", a_target->GetFormID());
+		}
+	}
+
+	// Спринт
+	void Hit(RE::PlayerCharacter* a_player, RE::Actor* a_target, Kind a_kind, Clock::time_point a_now)
 	{
 		const auto id = a_target->GetFormID();
-		const bool person = a_kind == Kind::kPerson || a_kind == Kind::kChild;
-		const bool small = IsSmallAnimal(a_target, a_kind);
-		// дети, животные, спутники и стража после падения не дерутся и не убегают
-		const bool canReact = a_kind == Kind::kPerson && !a_target->IsPlayerTeammate() && !a_target->IsGuard();
-
-		// уже лежит: толкаем без броска шанса, не чаще раза в секунду
-		if (Actors::IsLyingRagdoll(a_target)) {
-			auto& last = repushes[id];
-			if (Settings::repush && (person || small) && a_now - last > 1s) {
-				last = a_now;
-				React::PushLying(a_player, a_target, canReact);
-			}
+		if (a_target->IsInCombat() || !Actors::IsStanding(a_target) || React::IsBusy(a_target) ||
+			IsPaused(pausedUntil, id, a_now)) {
+			return;
+		}
+		const bool seated = IsSeated(a_target);
+		if (seated && (!Settings::seated || IsLarge(a_kind))) {
+			return;
+		}
+		if (a_kind == Kind::kPerson && !seated && Outclasses(a_target, a_player)) {
+			KnockPlayer(a_player, a_target, a_now);
 			return;
 		}
 
-		if (a_inBrawl || a_target->IsInCombat() || !Actors::IsStanding(a_target) || React::IsBusy(a_target)) {
-			return;
-		}
-		const bool seated = a_target->AsActorState()->GetSitSleepState() != RE::SIT_SLEEP_STATE::kNormal;
-		if (seated && !Settings::seated) {
-			return;
-		}
-
-		auto& next = nextSprint[id];
-		if (a_now < next) {
-			return;
-		}
-		next = a_now + std::chrono::seconds(Settings::cooldown.load());
-		nextRun[id] = a_now + 1s;  // чтобы бег не сработал сразу вслед за спринтом
-
-		// NPC выше уровнем и в тяжелой кирасе: падает сам игрок
-		if (Settings::playerFall && a_kind == Kind::kPerson && !seated &&
-			a_target->GetLevel() >= a_player->GetLevel() + Settings::levelDiff && IsWearingHeavy(a_target)) {
-			React::PlayBump(a_target);
-			React::Stagger(a_player, a_target);
-			React::KnockdownPlayer(a_player, a_target);
-			return;
-		}
-
+		// пауза начинается и при неудачном броске: один бросок за столкновение
+		StartPause(id, a_now);
 		const int chance = ChanceFor(a_target);
 		const bool success = Roll(chance);
 		if (Settings::debugLog) {
@@ -248,66 +290,104 @@ namespace
 			return;
 		}
 
-		const bool heavy = !Settings::armorMode || IsWearingHeavy(a_player);
-		if (seated && !(person && (heavy || Settings::seatedLight))) {
-			return;  // из мебели шатание не проигрывается
-		}
-
-		// чтобы повторный толчок лежащего не сработал сразу вслед за первым
+		// чтобы толчок лежащего не сработал сразу вслед за падением
 		repushes[id] = a_now + std::chrono::milliseconds(Settings::staggerDelay.load());
 
-		React::PlayBump(a_target);
-		React::SlowPlayer(a_player);
+		// дети, животные, спутники и стража после падения не дерутся
+		const bool canReact = a_kind == Kind::kPerson && !a_target->IsPlayerTeammate() && !a_target->IsGuard();
+		const bool heavy = !Settings::armorMode || Actors::IsWearingHeavy(a_player);
 
-		if (small || seated || (person && !Settings::armorMode)) {
+		if (!seated || heavy || Settings::seatedLight) {
+			React::PlayBump(a_target);
+			SlowDown(a_player, a_now);
+		}
+
+		if (IsLarge(a_kind)) {
+			React::Stagger(a_player, a_target);
+		} else if (!IsPerson(a_kind)) {
+			React::Knockdown(a_player, a_target, false);  // мелкие падают при любой броне
+		} else if (seated) {
+			// из мебели шатание не проигрывается
+			if (heavy || Settings::seatedLight) {
+				React::Knockdown(a_player, a_target, canReact);
+			}
+		} else if (!Settings::armorMode) {
 			React::Knockdown(a_player, a_target, canReact);
-		} else if (person && heavy) {
+		} else if (heavy) {
 			React::StaggerThenKnockdown(a_player, a_target, canReact);
 		} else {
-			React::Stagger(a_player, a_target);  // крупные животные и толчок без тяжелой брони
+			React::Stagger(a_player, a_target);
 		}
 	}
 
-	// Обычный бег: только шатание, повторяется пока игрок напирает
+	// Обычный бег: только шатание, повторяется пока игрок бежит в NPC
 	void RunHit(RE::PlayerCharacter* a_player, RE::Actor* a_target, Kind a_kind, Clock::time_point a_now)
 	{
-		const bool person = a_kind == Kind::kPerson || a_kind == Kind::kChild;
-		if (!person && !IsSmallAnimal(a_target, a_kind)) {
-			return;  // крупные животные на бег не реагируют
-		}
-		if (a_target->IsInCombat() || !Actors::IsStanding(a_target) || React::IsBusy(a_target) ||
-			a_target->AsActorState()->GetSitSleepState() != RE::SIT_SLEEP_STATE::kNormal) {
-			return;
-		}
 		const auto id = a_target->GetFormID();
-		auto& next = nextRun[id];
-		if (a_now < next) {
+		if (IsLarge(a_kind) || a_target->IsInCombat() || !Actors::IsStanding(a_target) || React::IsBusy(a_target) ||
+			IsSeated(a_target) || IsPaused(runPausedUntil, id, a_now)) {
 			return;
 		}
-		next = a_now + std::chrono::milliseconds(Settings::runInterval.load());
+		if (a_kind == Kind::kPerson && !IsPaused(pausedUntil, id, a_now) && Outclasses(a_target, a_player)) {
+			KnockPlayer(a_player, a_target, a_now);
+			return;
+		}
+		runPausedUntil[id] = a_now + std::chrono::seconds(Settings::runCooldown.load());
+		if (!Settings::runStagger || !Roll(Settings::runChance)) {
+			return;
+		}
 		if (Settings::debugLog) {
 			SKSE::log::info("Run bump {:08X}", id);
 		}
 		React::PlayBump(a_target);
-		React::SlowPlayer(a_player);
+		SlowDown(a_player, a_now);
 		React::Stagger(a_player, a_target, static_cast<float>(Settings::runStrength.load()) / 100.0f);
+	}
+
+	// NPC на бегу врезался в игрока, который выше уровнем и в тяжелой броне
+	void NpcRam(RE::PlayerCharacter* a_player, RE::Actor* a_target, const Track& a_track, Clock::time_point a_now)
+	{
+		const auto to = a_player->GetPosition() - a_target->GetPosition();
+		const float distance = std::hypot(to.x, to.y);
+		const float speed = std::hypot(a_track.vx, a_track.vy);
+		if (distance < 1.0f || distance > static_cast<float>(Settings::radius.load()) || speed < kNpcRunSpeed ||
+			(a_track.vx * to.x + a_track.vy * to.y) / (speed * distance) < 0.7f) {
+			return;
+		}
+		const auto id = a_target->GetFormID();
+		if (a_target->IsPlayerTeammate() || a_target->IsInCombat() || !Actors::IsStanding(a_target) || React::IsBusy(a_target) ||
+			IsPaused(pausedUntil, id, a_now) || !Outclasses(a_player, a_target)) {
+			return;
+		}
+		StartPause(id, a_now);
+		React::PlayBump(a_target);
+		React::Knockdown(a_player, a_target, !a_target->IsGuard());
+	}
+
+	// Где тело на самом деле: у лежащего позиция ссылки отстает от ragdoll
+	RE::NiPoint3 BodyPosition(RE::Actor* a_actor, bool a_lying)
+	{
+		if (a_lying) {
+			if (const auto root = a_actor->Get3D()) {
+				if (const auto pelvis = root->GetObjectByName("NPC Pelvis [Pelv]")) {
+					return pelvis->world.translate;
+				}
+			}
+		}
+		return a_actor->GetPosition();
 	}
 
 	void CheckContacts(RE::PlayerCharacter* a_player)
 	{
 		const auto now = Clock::now();
-		TrackMovement(a_player, now);
+		if (slowApplied != 0.0f && now >= slowUntil) {
+			RestoreSpeed(a_player);
+		}
 		if (!Settings::enabled || !PlayerCanBump(a_player)) {
 			return;
 		}
-		float yaw = a_player->data.angle.z;
-		if (!PlayerIsMoving(a_player, yaw)) {
-			return;  // стоит на месте
-		}
-		const bool sprinting = a_player->AsActorState()->IsSprinting();
-		if (!sprinting && !Settings::runStagger) {
-			return;
-		}
+		const bool running = PlayerIsRunning(a_player, now);
+		const bool sprinting = running && a_player->AsActorState()->IsSprinting();
 		// в настоящем бою мод выключен; в кулачной драке можно толкать только лежащих
 		const bool inCombat = a_player->IsInCombat();
 		if (inCombat && !React::IsOnlyBrawl(a_player)) {
@@ -319,8 +399,8 @@ namespace
 		}
 
 		const auto origin = a_player->GetPosition();
-		const float forwardX = std::sin(yaw);
-		const float forwardY = std::cos(yaw);
+		const float forwardX = std::sin(playerYaw);
+		const float forwardY = std::cos(playerYaw);
 
 		for (const auto& actorHandle : lists->highActorHandles) {
 			const auto actor = actorHandle.get();
@@ -330,17 +410,12 @@ namespace
 			}
 
 			const bool lying = Actors::IsLyingRagdoll(target);
-			const auto pos = lying ? BodyPosition(target) : target->GetPosition();
+			const auto pos = BodyPosition(target, lying);
 			const float dx = pos.x - origin.x;
 			const float dy = pos.y - origin.y;
 			const float distance = std::sqrt(dx * dx + dy * dy);
 			// сначала дешевая проверка расстояния, потом ключевые слова
-			if (distance > 260.0f || std::abs(pos.z - origin.z) > 100.0f) {
-				continue;
-			}
-			// стоящий должен быть впереди, лежащий может быть и прямо под ногами
-			const float facing = distance > 1.0f ? (dx * forwardX + dy * forwardY) / distance : 1.0f;
-			if (facing < (lying ? -0.2f : 0.5f)) {
+			if (distance > 260.0f || distance < 1.0f || std::abs(pos.z - origin.z) > 100.0f) {
 				continue;
 			}
 			if (target->IsDead() || target->IsGhost() || target->IsOnMount() || target->IsBeingRidden() ||
@@ -348,20 +423,24 @@ namespace
 				continue;
 			}
 			const auto kind = KindOf(target);
-			if (!IsAllowed(kind) || distance > ReachFor(target, kind)) {
+			if (!IsAllowed(kind)) {
 				continue;
 			}
-
-			// новый подход засчитывается только с разбега, стоя на месте никого не задеть
-			auto& touch = touches[target->GetFormID()];
-			if (now - lastFast > 400ms && now - touch > 300ms) {
+			const auto& track = Measure(target, now);
+			if (kind == Kind::kPerson && !inCombat && !lying) {
+				NpcRam(a_player, target, track, now);
+			}
+			if (!running || distance > ReachFor(target, kind) ||
+				(dx * forwardX + dy * forwardY) / distance < 0.5f) {  // не впереди
 				continue;
 			}
-			touch = now;
-
-			if (sprinting) {
-				Hit(a_player, target, kind, inCombat, now);
-			} else if (!inCombat) {
+			if (lying) {
+				PushLying(a_player, target, dx / distance, dy / distance, now);
+			} else if (inCombat) {
+				continue;
+			} else if (sprinting) {
+				Hit(a_player, target, kind, now);
+			} else {
 				RunHit(a_player, target, kind, now);
 			}
 		}
@@ -388,14 +467,26 @@ namespace Bump
 		SKSE::log::info("Player update hook installed");
 	}
 
-	void OnSave() { React::RestoreSpeed(); }
-
 	void Reset()
 	{
-		nextSprint.clear();
-		nextRun.clear();
-		touches.clear();
+		pausedUntil.clear();
+		runPausedUntil.clear();
 		repushes.clear();
+		tracks.clear();
+		playerMoved = {};
+		slowApplied = 0.0f;  // значения игрока придут из сейва
 		React::Reset();
+	}
+
+	void BeforeSave()
+	{
+		if (const auto player = RE::PlayerCharacter::GetSingleton()) {
+			RestoreSpeed(player);
+		}
+	}
+
+	void Pause(RE::FormID a_id)
+	{
+		StartPause(a_id, Clock::now());
 	}
 }

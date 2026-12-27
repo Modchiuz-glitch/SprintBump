@@ -29,12 +29,12 @@ namespace
 			Menu::Register();
 			Bump::Install();
 			break;
-		case SKSE::MessagingInterface::kSaveGame:
-			Bump::OnSave();
-			break;
 		case SKSE::MessagingInterface::kPreLoadGame:
 		case SKSE::MessagingInterface::kNewGame:
 			Bump::Reset();
+			break;
+		case SKSE::MessagingInterface::kSaveGame:
+			Bump::BeforeSave();
 			break;
 		default:
 			break;
@@ -46,6 +46,6 @@ SKSEPluginLoad(const SKSE::LoadInterface* a_skse)
 {
 	SKSE::Init(a_skse);
 	SetupLog();
-	SKSE::log::info("SprintBump 1.5 loaded");
+	SKSE::log::info("SprintBump 1.4 loaded");
 	return SKSE::GetMessagingInterface()->RegisterListener(OnMessage);
 }

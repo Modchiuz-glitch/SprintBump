@@ -1,5 +1,6 @@
 #include "React.h"
 #include "Actors.h"
+#include "Bump.h"
 #include "Settings.h"
 
 namespace
@@ -17,25 +18,19 @@ namespace
 	{
 		RE::ActorHandle   actor;
 		Clock::time_point start;
-		bool              armed{ false };  // игрок достал оружие: кулаки больше не навязываем
+		bool              armed{ false };    // игрок достал оружие: кулаки больше не навязываем
+		bool              vanilla{ false };  // драку ведет игровой квест DGIntimidateQuest
+		bool              checked{ false };  // убедились, что квест запустился
+		std::vector<std::pair<RE::TESForm*, bool>> taken{};  // снятое оружие (форма, левая рука)
 	};
 
 	std::vector<Pending> falls;      // ждут падения после шатания
 	std::vector<Pending> reactions;  // ждут, пока NPC встанет
 	std::vector<Brawl>   brawls;
+	std::vector<Pending> lines;      // встали и сейчас скажут реплику
+	std::vector<Pending> decisions;  // после реплики решают: драться или бежать
 
-	struct Line
-	{
-		RE::ActorHandle   actor;
-		Clock::time_point time;
-		Clock::time_point created;
-		RE::NiPoint3      origin;
-		bool              reacted;  // ему велели драться или убегать
-	};
-	std::vector<Line> lines;  // встали и сейчас, возможно, скажут реплику
-
-	float             slowAmount = 0.0f;  // на сколько сейчас снижен SpeedMult
-	Clock::time_point slowUntil{};
+	constexpr std::size_t kMaxBrawls = 1;  // дуэль один на один
 
 	bool Roll(int a_percent)
 	{
@@ -46,6 +41,13 @@ namespace
 	bool IsGone(RE::Actor* a_actor)
 	{
 		return !a_actor || !a_actor->Is3DLoaded() || a_actor->IsDead();
+	}
+
+	float HealthRatio(RE::Actor* a_actor)
+	{
+		const auto values = a_actor->AsActorValueOwner();
+		const float max = values->GetPermanentActorValue(RE::ActorValue::kHealth);
+		return max > 0.0f ? values->GetActorValue(RE::ActorValue::kHealth) / max : 1.0f;
 	}
 
 	bool IsRealWeapon(RE::TESForm* a_form)
@@ -65,25 +67,88 @@ namespace
 		       (IsRealWeapon(a_player->GetEquippedObject(false)) || IsRealWeapon(a_player->GetEquippedObject(true)));
 	}
 
-	// Настоящая кулачная драка из игры: DialogueFavorGeneric.Brawl() через
-	// Story Manager запускает квест DGIntimidateQuest. Он один, поэтому
-	// одновременно возможна только одна драка.
-	bool StartBrawl(RE::Actor* a_actor)
+	// Убирает из рук NPC оружие и запрещает доставать его снова до конца драки.
+	// Из инвентаря ничего не удаляется.
+	void Disarm(RE::Actor* a_actor, Brawl& a_brawl)
 	{
-		const auto favor = RE::TESForm::LookupByEditorID<RE::TESQuest>("DialogueFavorGeneric");
-		const auto brawl = RE::TESForm::LookupByEditorID<RE::TESQuest>("DGIntimidateQuest");
-		if (!favor || !brawl) {
-			SKSE::log::warn("Brawl quests not found: favor {}, brawl {}", favor != nullptr, brawl != nullptr);
+		for (const bool left : { false, true }) {
+			const auto form = a_actor->GetEquippedObject(left);
+			if (!IsRealWeapon(form)) {
+				continue;
+			}
+			if (form->As<RE::TESObjectWEAP>()) {
+				Actors::Call(a_actor, RE::FormType::ActorCharacter, "Actor", "UnequipItem",
+					form, true, true);  // abPreventEquip, abSilent
+			} else if (const auto spell = form->As<RE::SpellItem>()) {
+				Actors::Call(a_actor, RE::FormType::ActorCharacter, "Actor", "UnequipSpell",
+					spell, static_cast<std::int32_t>(left ? 0 : 1));
+			}
+			const std::pair<RE::TESForm*, bool> entry{ form, left };
+			if (std::ranges::find(a_brawl.taken, entry) == a_brawl.taken.end()) {
+				a_brawl.taken.push_back(entry);
+			}
+		}
+	}
+
+	void Rearm(RE::Actor* a_actor, const Brawl& a_brawl)
+	{
+		for (const auto& [form, left] : a_brawl.taken) {
+			if (form->As<RE::TESObjectWEAP>()) {
+				Actors::Call(a_actor, RE::FormType::ActorCharacter, "Actor", "EquipItem", form, false, true);
+			} else if (const auto spell = form->As<RE::SpellItem>()) {
+				Actors::Call(a_actor, RE::FormType::ActorCharacter, "Actor", "EquipSpell",
+					spell, static_cast<std::int32_t>(left ? 0 : 1));
+			}
+		}
+	}
+
+	RE::TESQuest* FindQuest(std::string_view a_editorID)
+	{
+		const auto data = RE::TESDataHandler::GetSingleton();
+		if (!data) {
+			return nullptr;
+		}
+		for (const auto quest : data->GetFormArray<RE::TESQuest>()) {
+			const char* id = quest ? quest->GetFormEditorID() : nullptr;
+			if (id && a_editorID == id) {
+				return quest;
+			}
+		}
+		return nullptr;
+	}
+
+	RE::TESQuest* BrawlQuest()
+	{
+		static RE::TESQuest* quest = FindQuest("DGIntimidateQuest"sv);
+		return quest;
+	}
+
+	// Ванильный кулачный бой: то же, что делает реплика вызова на драку
+	bool StartVanillaBrawl(RE::Actor* a_actor)
+	{
+		static RE::TESQuest* favor = FindQuest("DialogueFavorGeneric"sv);
+		const auto quest = BrawlQuest();
+		if (!favor || !quest || quest->IsRunning()) {
+			SKSE::log::warn("Vanilla brawl unavailable: favor {}, quest {}", favor != nullptr, quest != nullptr);
 			return false;
 		}
-		if (brawl->IsRunning()) {
-			SKSE::log::info("Brawl quest is busy, stage {}", brawl->GetCurrentStageID());
-			return false;
-		}
-		const bool sent = Actors::Call(favor, RE::FormType::Quest, "FavorDialogueScript", "Brawl",
-			a_actor, static_cast<RE::Actor*>(nullptr));
-		SKSE::log::info("Brawl {:08X}: {}", a_actor->GetFormID(), sent);
-		return sent;
+		return Actors::Call(static_cast<RE::TESForm*>(favor), RE::FormType::Quest,
+			"FavorDialogueScript", "Brawl", a_actor);
+	}
+
+	// Запасной вариант: обычный бой, но NPC остается без оружия
+	bool StartFistFight(RE::PlayerCharacter* a_player, Brawl& a_brawl, RE::Actor* a_actor)
+	{
+		a_brawl.vanilla = false;
+		Disarm(a_actor, a_brawl);
+		return Actors::Call(a_actor, RE::FormType::ActorCharacter, "Actor", "StartCombat",
+			static_cast<RE::Actor*>(a_player));
+	}
+
+	void Calm(RE::Actor* a_actor)
+	{
+		a_actor->StopCombat();
+		Actors::Call(a_actor, RE::FormType::ActorCharacter, "Actor", "StopCombatAlarm");
 	}
 
 	// Ванильная тема "в меня врезались" ("Смотри куда идешь!").
@@ -99,11 +164,11 @@ namespace
 			RE::TESTopic* best = nullptr;
 			for (const auto& [id, form] : *forms) {
 				const auto candidate = form ? form->As<RE::TESTopic>() : nullptr;
-				if (!candidate || candidate->data.subtype.get() != RE::DIALOGUE_DATA::Subtype::kActorCollidewithActor) {
+				if (!candidate || id >= 0x01000000 ||
+					candidate->data.subtype.get() != RE::DIALOGUE_DATA::Subtype::kActorCollidewithActor) {
 					continue;
 				}
-				SKSE::log::info("Bump topic candidate {:08X}: {} infos", id, candidate->numTopicInfos);
-				if (id < 0x01000000 && (!best || candidate->numTopicInfos > best->numTopicInfos)) {
+				if (!best || candidate->numTopicInfos > best->numTopicInfos) {
 					best = candidate;
 				}
 			}
@@ -123,10 +188,7 @@ namespace
 		const bool said = Actors::Call(a_actor, RE::FormType::ActorCharacter, "Actor", "Say",
 			topic, static_cast<RE::Actor*>(nullptr), false);
 		if (Settings::debugLog) {
-			const auto base = a_actor->GetActorBase();
-			const auto voice = base ? base->voiceType : nullptr;
-			SKSE::log::info("Get up line {:08X}: {}, voice {:08X}", a_actor->GetFormID(), said,
-				voice ? voice->GetFormID() : 0);
+			SKSE::log::info("Get up line {:08X}: {}", a_actor->GetFormID(), said);
 		}
 	}
 
@@ -144,13 +206,17 @@ namespace
 			flee = false;
 		}
 
-		if (brawls.empty() && Roll(fight)) {
-			if (StartBrawl(a_actor)) {
-				brawls.push_back({ a_actor->GetHandle(), Clock::now() });
-				return true;
+		if (brawls.size() < kMaxBrawls && Roll(fight)) {
+			Brawl brawl{ a_actor->GetHandle(), Clock::now() };
+			brawl.vanilla = Settings::vanillaBrawl && StartVanillaBrawl(a_actor);
+			if (brawl.vanilla || StartFistFight(a_player, brawl, a_actor)) {
+				const auto text = std::string(a_actor->GetDisplayFullName()) + " вызывает вас на кулачный бой!";
+				RE::DebugNotification(text.c_str());
+				SKSE::log::info("Brawl requested {:08X}, vanilla {}", a_actor->GetFormID(), brawl.vanilla);
+				brawls.push_back(std::move(brawl));
 			}
-		}
-		if (flee) {
+			return true;
+		} else if (flee) {
 			a_actor->InitiateFlee(a_player, true, true, false, nullptr, nullptr, 1000.0f, 2000.0f);
 			SKSE::log::info("Flee {:08X}", a_actor->GetFormID());
 			return true;
@@ -183,65 +249,52 @@ namespace
 			if (age < 1s || !Actors::IsStanding(actor.get())) {
 				return false;  // еще лежит
 			}
-			const bool isClose = actor->GetPosition().GetDistance(a_player->GetPosition()) < 1500.0f;
-			const bool realFight = a_player->IsInCombat() && !React::IsOnlyBrawl(a_player);
-			if (actor->IsInCombat()) {
+			Bump::Pause(actor->GetFormID());  // пауза считается с момента, когда NPC встал
+
+			// реплики и реакции есть только у людей
+			if (!actor->IsChild() && !actor->HasKeywordString("ActorTypeNPC"sv)) {
 				return true;
 			}
-			const bool reacted = a_pending.canReact && Settings::reactions && isClose && !realFight &&
-			                     React_(a_player, actor.get());
+			const auto delay = std::chrono::milliseconds(Settings::lineDelay.load());
 			if (Settings::getUpLine && Roll(Settings::lineChance)) {
-				// тому, кому велели драться или убегать, даем 3 секунды и проверяем, послушался ли
-				const auto pause = reacted ? std::chrono::milliseconds(3000) :
-				                             std::chrono::milliseconds(Settings::lineDelay.load());
-				lines.push_back({ a_pending.actor, a_now + pause, a_now, actor->GetPosition(), reacted });
+				lines.push_back({ a_pending.actor, a_now + delay, false });
+			}
+			if (a_pending.canReact && Settings::reactions) {
+				decisions.push_back({ a_pending.actor, a_now + delay + 1800ms, true });  // дать договорить
 			}
 			return true;
 		});
 	}
 
-	void UpdateLines(Clock::time_point a_now)
+	void UpdateDecisions(RE::PlayerCharacter* a_player, Clock::time_point a_now)
 	{
-		std::erase_if(lines, [&](const Line& a_line) {
-			const auto actor = a_line.actor.get();
-			if (IsGone(actor.get()) || a_now - a_line.created > 20s) {
-				return true;
-			}
-			if (a_now < a_line.time || !Actors::IsStanding(actor.get())) {
+		std::erase_if(decisions, [&](const Pending& a_pending) {
+			if (a_now < a_pending.time) {
 				return false;
 			}
-			const bool fled = a_line.reacted && actor->GetPosition().GetDistance(a_line.origin) > 200.0f;
-			if (!actor->IsInCombat() && !fled) {
+			const auto actor = a_pending.actor.get();
+			const bool realFight = a_player->IsInCombat() && !React::IsOnlyBrawl(a_player);
+			if (!IsGone(actor.get()) && Actors::IsStanding(actor.get()) && !actor->IsInCombat() && !realFight &&
+				!a_player->IsDead() && actor->GetPosition().GetDistance(a_player->GetPosition()) < 1500.0f) {
+				React_(a_player, actor.get());
+			}
+			return true;
+		});
+	}
+
+	void UpdateLines(RE::PlayerCharacter* a_player, Clock::time_point a_now)
+	{
+		std::erase_if(lines, [&](const Pending& a_pending) {
+			if (a_now < a_pending.time) {
+				return false;
+			}
+			const auto actor = a_pending.actor.get();
+			// за время паузы NPC могли снова уронить
+			if (!IsGone(actor.get()) && Actors::IsStanding(actor.get()) && !a_player->IsDead()) {
 				SayBumpLine(actor.get());
 			}
 			return true;
 		});
-	}
-
-	// Заставляет игру пересчитать скорость после изменения SpeedMult
-	void RefreshSpeed(RE::PlayerCharacter* a_player)
-	{
-		const auto values = a_player->AsActorValueOwner();
-		values->ModActorValue(RE::ActorValue::kCarryWeight, 0.1f);
-		values->ModActorValue(RE::ActorValue::kCarryWeight, -0.1f);
-	}
-
-	// Запоминает упавшего, чтобы после вставания он отреагировал
-	void Queue(RE::Actor* a_target, bool a_canReact)
-	{
-		// реплики есть только у людей, в том числе у детей, стражи и спутников
-		const bool canTalk = a_target->IsChild() || a_target->HasKeywordString("ActorTypeNPC"sv);
-		if (!canTalk || (!Settings::reactions && !Settings::getUpLine)) {
-			return;
-		}
-		std::erase_if(lines, [&](const Line& a_line) { return a_line.actor.get().get() == a_target; });
-		for (auto& pending : reactions) {
-			if (pending.actor.get().get() == a_target) {
-				pending.time = Clock::now();
-				return;
-			}
-		}
-		reactions.push_back({ a_target->GetHandle(), Clock::now(), a_canReact });
 	}
 
 	void UpdateBrawls(RE::PlayerCharacter* a_player, Clock::time_point a_now)
@@ -258,14 +311,48 @@ namespace
 				return true;
 			}
 			const auto age = a_now - a_brawl.start;
+			if (a_brawl.vanilla) {
+				const auto quest = BrawlQuest();
+				const bool running = quest && quest->IsRunning();
+				if (a_brawl.checked) {
+					return !running;  // правила и конец драки - на стороне игры
+				}
+				if (age < 3s) {
+					return false;
+				}
+				a_brawl.checked = true;
+				if (running) {
+					SKSE::log::info("Vanilla brawl running {:08X}", actor->GetFormID());
+					return false;
+				}
+				// квест не принял этого NPC (например, неподходящий голос)
+				SKSE::log::warn("Vanilla brawl did not start {:08X}, using fist fight", actor->GetFormID());
+				a_brawl.start = a_now;
+				return !StartFistFight(a_player, a_brawl, actor.get());
+			}
 			if (!a_brawl.armed && PlayerIsArmed(a_player)) {
 				a_brawl.armed = true;  // дальше это обычный бой по правилам игры
 			}
 			if (a_brawl.armed) {
-				return !actor->IsInCombat();
+				if (actor->IsInCombat()) {
+					return false;
+				}
+				Rearm(actor.get(), a_brawl);
+				return true;
 			}
-			// исход драки решает сама игра, мы только следим, идет ли она
-			return age > 5s && !actor->IsInCombat();
+			// драка заканчивается до того, как кто-то умрет
+			if (a_player->IsDead() || HealthRatio(actor.get()) < 0.25f || HealthRatio(a_player) < 0.25f ||
+				age > 60s || actor->GetPosition().GetDistance(a_player->GetPosition()) > 2000.0f) {
+				Calm(actor.get());
+				Rearm(actor.get(), a_brawl);
+				return true;
+			}
+			if (age > 5s && !actor->IsInCombat()) {
+				Rearm(actor.get(), a_brawl);
+				return true;
+			}
+			Disarm(actor.get(), a_brawl);
+			return false;
 		});
 	}
 
@@ -279,105 +366,47 @@ namespace
 
 namespace React
 {
-	// Звук берется из ванильного удара кулаком. Набор ударов без оружия
-	// записан у расы, у самого "оружия" Unarmed его может не быть.
+	// Звук берется из ванильного удара кулаком по телу этой расы
 	void PlayBump(RE::Actor* a_target)
 	{
 		if (!Settings::sound || Settings::soundVolume == 0) {
 			return;
 		}
-		const auto player = RE::PlayerCharacter::GetSingleton();
-		const auto audio = RE::BSAudioManager::GetSingleton();
+		const auto unarmed = RE::TESForm::LookupByID<RE::TESObjectWEAP>(0x1F4);
 		const auto race = a_target->GetRace();
-		if (!player || !audio || !race) {
+		const auto audio = RE::BSAudioManager::GetSingleton();
+		const auto set = unarmed ? unarmed->impactDataSet : nullptr;
+		if (!set || !race || !audio) {
 			return;
 		}
-		const auto playerRace = player->GetRace();
-		const auto unarmed = RE::TESForm::LookupByID<RE::TESObjectWEAP>(0x1F4);
 
-		RE::BGSSoundDescriptorForm* sound = nullptr;
-		for (const auto set : { playerRace ? playerRace->impactDataSet : nullptr, race->impactDataSet,
-				 unarmed ? unarmed->impactDataSet : nullptr }) {
-			if (!set) {
-				continue;
-			}
-			if (const auto it = set->impactMap.find(race->bloodImpactMaterial);
-				it != set->impactMap.end() && it->second) {
-				sound = it->second->sound1;
-			}
-			for (const auto& [material, impact] : set->impactMap) {
-				if (!sound && impact) {
-					sound = impact->sound1;
-				}
-			}
-			if (sound) {
-				break;
-			}
+		RE::BGSImpactData* impact = nullptr;
+		if (const auto it = set->impactMap.find(race->bloodImpactMaterial); it != set->impactMap.end()) {
+			impact = it->second;
+		} else if (set->impactMap.begin() != set->impactMap.end()) {
+			impact = set->impactMap.begin()->second;
 		}
-		if (!sound) {
-			SKSE::log::warn("No impact sound for {:08X}", a_target->GetFormID());
+		if (!impact || !impact->sound1) {
+			if (Settings::debugLog) {
+				SKSE::log::warn("No impact sound for {:08X}", a_target->GetFormID());
+			}
 			return;
 		}
 
 		RE::BSSoundHandle handle;
-		audio->BuildSoundDataFromDescriptor(handle, sound);
-		handle.SetPosition(a_target->GetPosition());
-		handle.SetObjectToFollow(a_target->Get3D());
+		const bool built = audio->BuildSoundDataFromDescriptor(handle, impact->sound1);
+		auto position = a_target->GetPosition();
+		position.z += 80.0f;
+		handle.SetPosition(position);
+		if (const auto root = a_target->Get3D()) {
+			handle.SetObjectToFollow(root);
+		}
 		handle.SetVolume(static_cast<float>(Settings::soundVolume.load()) / 100.0f);
 		const bool played = handle.Play();
 		if (Settings::debugLog) {
-			SKSE::log::info("Sound {:08X}: valid {}, played {}", sound->GetFormID(), handle.IsValid(), played);
+			SKSE::log::info("Sound {:08X}: descriptor {:08X}, built {}, played {}", a_target->GetFormID(),
+				impact->sound1->GetFormID(), built, played);
 		}
-	}
-
-	// PushActorAway на уже лежащего не действует, поэтому бьем по телу импульсом
-	void PushLying(RE::PlayerCharacter* a_player, RE::Actor* a_target, bool a_canReact)
-	{
-		const float yaw = a_player->data.angle.z;
-		const bool pushed = Actors::Call(a_target, RE::FormType::ActorCharacter, "Actor", "ApplyHavokImpulse",
-			std::sin(yaw), std::cos(yaw), 0.4f, static_cast<float>(Settings::repushForce.load()));
-		if (Settings::debugLog) {
-			SKSE::log::info("Push lying {:08X}: {}", a_target->GetFormID(), pushed);
-		}
-		PlayBump(a_target);
-		Queue(a_target, a_canReact);
-	}
-
-	// npc.PushActorAway(player, force)
-	void KnockdownPlayer(RE::PlayerCharacter* a_player, RE::Actor* a_by)
-	{
-		const bool pushed = Actors::Call(a_by, RE::FormType::ActorCharacter, "Actor", "PushActorAway",
-			static_cast<RE::Actor*>(a_player), static_cast<float>(Settings::force.load()));
-		if (Settings::debugLog) {
-			SKSE::log::info("Player knocked down by {:08X}: {}", a_by->GetFormID(), pushed);
-		}
-	}
-
-	void SlowPlayer(RE::PlayerCharacter* a_player)
-	{
-		if (!Settings::slow) {
-			return;
-		}
-		slowUntil = Clock::now() + std::chrono::milliseconds(Settings::slowTime.load());
-		if (slowAmount > 0.0f) {
-			return;  // уже замедлен: только продлеваем, не складываем
-		}
-		slowAmount = static_cast<float>(Settings::slowPercent.load());
-		a_player->AsActorValueOwner()->RestoreActorValue(
-			RE::ACTOR_VALUE_MODIFIER::kDamage, RE::ActorValue::kSpeedMult, -slowAmount);
-		RefreshSpeed(a_player);
-	}
-
-	void RestoreSpeed()
-	{
-		const auto player = RE::PlayerCharacter::GetSingleton();
-		if (!player || slowAmount <= 0.0f) {
-			return;
-		}
-		player->AsActorValueOwner()->RestoreActorValue(
-			RE::ACTOR_VALUE_MODIFIER::kDamage, RE::ActorValue::kSpeedMult, slowAmount);
-		RefreshSpeed(player);
-		slowAmount = 0.0f;
 	}
 
 	// Обычное игровое шатание
@@ -400,8 +429,9 @@ namespace React
 		if (Settings::debugLog) {
 			SKSE::log::info("Knockdown {:08X}: {}", a_target->GetFormID(), pushed);
 		}
-		if (pushed) {
-			Queue(a_target, a_canReact);
+		// ждем, пока встанет: пауза, реплика, реакция
+		if (pushed && !Contains(reactions, a_target)) {
+			reactions.push_back({ a_target->GetHandle(), Clock::now(), a_canReact });
 		}
 	}
 
@@ -417,6 +447,13 @@ namespace React
 	}
 
 	bool IsBusy(RE::Actor* a_target) { return Contains(falls, a_target); }
+
+	void SayLater(RE::Actor* a_actor)
+	{
+		if (Settings::getUpLine && Roll(Settings::lineChance)) {
+			lines.push_back({ a_actor->GetHandle(), Clock::now() + std::chrono::milliseconds(Settings::lineDelay.load()), false });
+		}
+	}
 
 	bool IsOnlyBrawl(RE::PlayerCharacter* a_player)
 	{
@@ -448,19 +485,17 @@ namespace React
 		const auto now = Clock::now();
 		UpdateFalls(a_player, now);
 		UpdateReactions(a_player, now);
-		UpdateLines(now);
-		if (slowAmount > 0.0f && now >= slowUntil) {
-			RestoreSpeed();
-		}
+		UpdateLines(a_player, now);
+		UpdateDecisions(a_player, now);
 		UpdateBrawls(a_player, now);
 	}
 
 	void Reset()
 	{
-		RestoreSpeed();
 		falls.clear();
 		reactions.clear();
 		brawls.clear();
 		lines.clear();
+		decisions.clear();
 	}
 }

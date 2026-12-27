@@ -1,4 +1,5 @@
 #include "Menu.h"
+#include "React.h"
 #include "Settings.h"
 
 #include "SKSEMenuFramework.h"
@@ -30,30 +31,33 @@ namespace
 		Toggle("Мод включен", Settings::enabled);
 		Slider("Сила PushActorAway", Settings::force, 1, 100);
 		Slider("Дистанция столкновения", Settings::radius, 40, 160);
-		Slider("Пауза для одного NPC (спринт)", Settings::cooldown, 1, 30, "%d сек");
+		Slider("Пауза для одного NPC", Settings::cooldown, 1, 30, "%d сек");
 
 		ImGuiMCP::SeparatorText("Обычный бег (без спринта)");
 		Toggle("NPC шатаются от обычного бега", Settings::runStagger);
-		Slider("Повтор шатания", Settings::runInterval, 200, 5000, "%d мс");
+		Slider("Повтор шатания при беге", Settings::runCooldown, 1, 10, "%d сек");
+		Slider("Шанс шатания##run", Settings::runChance, 0, 100, "%d%%");
 		Slider("Сила шатания##run", Settings::runStrength, 0, 100, "%d%%");
-
-		ImGuiMCP::SeparatorText("Замедление при столкновении");
-		Toggle("Замедлять игрока", Settings::slow);
-		Slider("Насколько", Settings::slowPercent, 5, 50, "%d%%");
-		Slider("На сколько времени", Settings::slowTime, 100, 2000, "%d мс");
-
-		ImGuiMCP::SeparatorText("Падение игрока");
-		Toggle("Игрок падает о сильного NPC в тяжелой броне", Settings::playerFall);
-		Slider("NPC выше уровнем минимум на", Settings::levelDiff, 1, 50);
 
 		ImGuiMCP::SeparatorText("Звук столкновения");
 		Toggle("Звук удара", Settings::sound);
 		Slider("Громкость", Settings::soundVolume, 0, 100, "%d%%");
+		if (ImGuiMCP::Button("Проверить звук")) {
+			if (const auto player = RE::PlayerCharacter::GetSingleton()) {
+				React::PlayBump(player);
+			}
+		}
+
+		ImGuiMCP::SeparatorText("Замедление игрока при столкновении");
+		Toggle("Замедлять", Settings::slow);
+		Slider("Насколько", Settings::slowPercent, 5, 60, "%d%%");
+		Slider("Длительность", Settings::slowMs, 100, 1500, "%d мс");
 
 		ImGuiMCP::SeparatorText("Броня");
 		Toggle("Зависит от брони игрока", Settings::armorMode);
 		Slider("Тяжелая: шатание до падения", Settings::staggerDelay, 0, 1500, "%d мс");
 		Toggle("Сидящих ронять и без тяжелой брони", Settings::seatedLight);
+		Toggle("Врезался в тяжелую броню выше уровнем - падаешь", Settings::levelClash);
 
 		ImGuiMCP::SeparatorText("Шанс сработать");
 		Slider("Трусливые##chance", Settings::chanceCowardly, 0, 100, "%d%%");
@@ -69,19 +73,23 @@ namespace
 		Toggle("Сидящие, спящие, занятые делом", Settings::seated);
 		Toggle("Дети", Settings::children);
 		Toggle("Не ронять спутников", Settings::skipFollowers);
-		Toggle("Толкать уже лежащих (на спринте)", Settings::repush);
-		Slider("Сила толчка лежащего", Settings::repushForce, 10, 1000);
+		Toggle("Толкать уже лежащих", Settings::repush);
+		Slider("Импульс по лежащему", Settings::lyingImpulse, 10, 1000);
 
-		ImGuiMCP::SeparatorText("Существа");
+		ImGuiMCP::SeparatorText("Мелкие животные (падают)");
+		Toggle("Курицы, лисы, зайцы, козы и т.п.", Settings::smallAnimals);
 		Toggle("Собаки", Settings::dogs);
+
+		ImGuiMCP::SeparatorText("Крупные (только шатаются на спринте)");
 		Toggle("Коровы", Settings::cows);
 		Toggle("Лошади", Settings::horses);
-		Toggle("Остальные существа", Settings::otherCreatures);
+		Toggle("Остальные крупные", Settings::largeCreatures);
 	}
 
 	void __stdcall RenderReactions()
 	{
 		Toggle("NPC реагируют после падения", Settings::reactions);
+		Toggle("Ванильный кулачный бой (brawl)", Settings::vanillaBrawl);
 
 		ImGuiMCP::SeparatorText("Реплика после вставания");
 		Toggle("Встав, говорят \"смотри куда идешь\"", Settings::getUpLine);

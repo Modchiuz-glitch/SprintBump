@@ -35,13 +35,20 @@ namespace Actors
 	inline bool IsLyingRagdoll(RE::Actor* a_actor)
 	{
 		const auto knock = a_actor->AsActorState()->GetKnockState();
-		if (knock == RE::KNOCK_STATE_ENUM::kGetUp || knock == RE::KNOCK_STATE_ENUM::kQueued) {
-			return false;  // встает или уже ждет толчка: не трогаем
+		if (knock == RE::KNOCK_STATE_ENUM::kGetUp) {
+			return false;  // уже встает: не трогаем
 		}
+		// после PushActorAway лежащий часто остается в состоянии kQueued, поэтому смотрим и на ragdoll
 		return a_actor->IsInRagdollState() ||
 		       knock == RE::KNOCK_STATE_ENUM::kDown ||
 		       knock == RE::KNOCK_STATE_ENUM::kOut ||
 		       knock == RE::KNOCK_STATE_ENUM::kExplode;
+	}
+
+	inline bool IsWearingHeavy(RE::Actor* a_actor)
+	{
+		const auto armor = a_actor->GetWornArmor(RE::BGSBipedObjectForm::BipedObjectSlot::kBody);
+		return armor && armor->IsHeavyArmor();
 	}
 
 	// Вызывает Papyrus-функцию a_function скрипта a_script на объекте a_ref
@@ -75,10 +82,17 @@ namespace Actors
 		return vm->DispatchMethodCall(object, a_function, args, callback);
 	}
 
-	// player.PushActorAway(target, force)
-	inline bool Push(RE::PlayerCharacter* a_player, RE::Actor* a_target, float a_force)
+	// source.PushActorAway(target, force)
+	inline bool Push(RE::Actor* a_source, RE::Actor* a_target, float a_force)
 	{
-		return Call(static_cast<RE::TESObjectREFR*>(a_player), RE::FormType::Reference,
+		return Call(static_cast<RE::TESObjectREFR*>(a_source), RE::FormType::Reference,
 			"ObjectReference", "PushActorAway", a_target, a_force);
+	}
+
+	// Толчок уже лежащего: PushActorAway на ragdoll не действует, нужен импульс Havok
+	inline bool Impulse(RE::TESObjectREFR* a_target, float a_x, float a_y, float a_magnitude)
+	{
+		return Call(a_target, RE::FormType::Reference,
+			"ObjectReference", "ApplyHavokImpulse", a_x, a_y, 0.35f, a_magnitude);
 	}
 }
