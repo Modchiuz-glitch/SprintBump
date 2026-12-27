@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(SprintBump VERSION 1.0.0 LANGUAGES CXX)
+project(SprintBump VERSION 1.2.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -14,6 +14,7 @@ add_commonlibsse_plugin(${PROJECT_NAME}
         src/main.cpp
         src/Settings.cpp
         src/Bump.cpp
+        src/React.cpp
         src/Menu.cpp
 )
 

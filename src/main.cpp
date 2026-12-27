@@ -23,6 +23,9 @@ namespace
 		switch (a_message->type) {
 		case SKSE::MessagingInterface::kDataLoaded:
 			Settings::Load();
+			if (!std::filesystem::exists("Data/SKSE/Plugins/SprintBump.ini")) {
+				Settings::Save();  // создать INI при первом запуске
+			}
 			Menu::Register();
 			Bump::Install();
 			break;
@@ -40,5 +43,6 @@ SKSEPluginLoad(const SKSE::LoadInterface* a_skse)
 {
 	SKSE::Init(a_skse);
 	SetupLog();
+	SKSE::log::info("SprintBump 1.2 loaded");
 	return SKSE::GetMessagingInterface()->RegisterListener(OnMessage);
 }

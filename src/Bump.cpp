@@ -1,25 +1,76 @@
 #include "Bump.h"
+#include "Actors.h"
+#include "React.h"
 #include "Settings.h"
 
 namespace
 {
 	using Clock = std::chrono::steady_clock;
 
-	// Когда в последний раз игрок касался конкретного NPC. Нужна, чтобы шанс
-	// бросался один раз за столкновение, а не каждый кадр.
-	std::unordered_map<RE::FormID, Clock::time_point> contacts;
-
-	bool IsStanding(RE::Actor* a_actor)
+	enum class Kind
 	{
-		const auto state = a_actor->AsActorState();
-		return state->GetKnockState() == RE::KNOCK_STATE_ENUM::kNormal &&
-		       !state->IsSwimming() &&
-		       !a_actor->IsInRagdollState() &&
-		       !a_actor->IsOnMount() &&
-		       !a_actor->IsInKillMove();
+		kNone,
+		kPerson,
+		kChild,
+		kDog,
+		kCow,
+		kHorse,
+		kCreature
+	};
+
+	// Когда игрок в последний раз касался NPC: шанс бросается один раз за столкновение
+	std::unordered_map<RE::FormID, Clock::time_point> contacts;
+	// Когда лежащего толкали в последний раз
+	std::unordered_map<RE::FormID, Clock::time_point> repushes;
+
+	Kind KindOf(RE::Actor* a_actor)
+	{
+		if (a_actor->IsChild()) {
+			return Kind::kChild;
+		}
+		if (a_actor->HasKeywordString("ActorTypeNPC"sv)) {
+			return Kind::kPerson;
+		}
+		const auto race = a_actor->GetRace();
+		if (!race || a_actor->HasKeywordString("ActorTypeDragon"sv)) {
+			return Kind::kNone;  // ragdoll у драконов ломается
+		}
+		std::string name = race->formEditorID.c_str();
+		std::ranges::transform(name, name.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+		if (name.find("dog") != std::string::npos) {
+			return Kind::kDog;
+		}
+		if (name.find("cow") != std::string::npos) {
+			return Kind::kCow;
+		}
+		if (name.find("horse") != std::string::npos) {
+			return Kind::kHorse;
+		}
+		return Kind::kCreature;
 	}
 
-	bool PlayerCanBump(RE::PlayerCharacter* a_player)
+	bool IsAllowed(Kind a_kind)
+	{
+		switch (a_kind) {
+		case Kind::kPerson:
+			return true;
+		case Kind::kChild:
+			return Settings::children != 0;
+		case Kind::kDog:
+			return Settings::creatures && Settings::dogs;
+		case Kind::kCow:
+			return Settings::creatures && Settings::cows;
+		case Kind::kHorse:
+			return Settings::creatures && Settings::horses;
+		case Kind::kCreature:
+			return Settings::creatures && Settings::otherCreatures;
+		default:
+			return false;
+		}
+	}
+
+	// Общее состояние игрока. Бой проверяется отдельно.
+	bool PlayerIsSprinting(RE::PlayerCharacter* a_player)
 	{
 		const auto ui = RE::UI::GetSingleton();
 		if (!ui || ui->GameIsPaused() || ui->IsMenuOpen(RE::DialogueMenu::MENU_NAME)) {
@@ -28,40 +79,26 @@ namespace
 		const auto state = a_player->AsActorState();
 		return state->IsSprinting() &&
 		       !state->IsSneaking() &&
-		       !a_player->IsInCombat() &&
 		       !a_player->IsDead() &&
-		       IsStanding(a_player);
+		       Actors::IsStanding(a_player);
 	}
 
-	bool IsValidTarget(RE::PlayerCharacter* a_player, RE::Actor* a_target)
+	bool IsWearingHeavy(RE::PlayerCharacter* a_player)
 	{
-		if (!a_target || a_target == a_player || !a_target->Is3DLoaded()) {
-			return false;
-		}
-		if (!a_target->HasKeywordString("ActorTypeNPC"sv)) {
-			return false;  // только люди, эльфы и т.п.
-		}
-		if (a_target->IsDead() || a_target->IsChild() || a_target->IsGhost() || a_target->IsInCombat()) {
-			return false;
-		}
-		if (Settings::skipFollowers && a_target->IsPlayerTeammate()) {
-			return false;
-		}
-		// сидящих и лежащих не трогаем: ragdoll из мебели ломает анимации
-		return a_target->AsActorState()->GetSitSleepState() == RE::SIT_SLEEP_STATE::kNormal &&
-		       IsStanding(a_target);
+		const auto armor = a_player->GetWornArmor(RE::BGSBipedObjectForm::BipedObjectSlot::kBody);
+		return armor && armor->IsHeavyArmor();
 	}
 
 	int ChanceFor(RE::Actor* a_target)
 	{
-		const float confidence = a_target->AsActorValueOwner()->GetActorValue(RE::ActorValue::kConfidence);
-		if (confidence < 0.5f) {  // 0 = Cowardly
+		switch (Actors::TemperOf(a_target, Settings::strongLevel)) {
+		case Actors::Temper::kCowardly:
 			return Settings::chanceCowardly;
-		}
-		if (a_target->GetLevel() >= Settings::strongLevel) {
+		case Actors::Temper::kBrave:
 			return Settings::chanceStrong;
+		default:
+			return Settings::chanceNormal;
 		}
-		return Settings::chanceNormal;
 	}
 
 	bool Roll(int a_percent)
@@ -70,43 +107,85 @@ namespace
 		return std::uniform_int_distribution<int>{ 1, 100 }(rng) <= a_percent;
 	}
 
-	// Вызывает Papyrus: player.PushActorAway(target, force)
-	bool PushActorAway(RE::PlayerCharacter* a_player, RE::Actor* a_target, float a_force)
+	// Крупные животные длиннее человека, поэтому дотянуться до их центра труднее
+	float ReachFor(RE::Actor* a_target, Kind a_kind)
 	{
-		const auto vm = RE::BSScript::Internal::VirtualMachine::GetSingleton();
-		if (!vm) {
-			return false;
+		const float reach = static_cast<float>(Settings::radius.load());
+		if (a_kind == Kind::kPerson || a_kind == Kind::kChild) {
+			return reach;
 		}
-		const auto policy = vm->GetObjectHandlePolicy();
-		const auto bindPolicy = vm->GetObjectBindPolicy();
-		if (!policy || !bindPolicy) {
-			return false;
-		}
-
-		const auto handle = policy->GetHandleForObject(
-			static_cast<RE::VMTypeID>(RE::FormType::Reference),
-			static_cast<RE::TESObjectREFR*>(a_player));
-		if (handle == policy->EmptyHandle()) {
-			return false;
-		}
-
-		RE::BSTSmartPointer<RE::BSScript::Object> object;
-		if (!vm->FindBoundObject(handle, "ObjectReference", object)) {
-			if (!vm->CreateObject("ObjectReference", object) || !object) {
-				return false;
-			}
-			bindPolicy->BindObject(object, handle);
-		}
-
-		RE::Actor* target = a_target;
-		auto args = RE::MakeFunctionArguments(std::move(target), std::move(a_force));
-		RE::BSTSmartPointer<RE::BSScript::IStackCallbackFunctor> callback;
-		return vm->DispatchMethodCall(object, "PushActorAway", args, callback);
+		const float half = (a_target->GetBoundMax().y - a_target->GetBoundMin().y) * 0.5f;
+		return reach + std::clamp(half - 30.0f, 0.0f, 100.0f);
 	}
 
-	void Update(RE::PlayerCharacter* a_player)
+	void Hit(RE::PlayerCharacter* a_player, RE::Actor* a_target, Kind a_kind, bool a_inBrawl, Clock::time_point a_now)
 	{
-		if (!Settings::enabled || !PlayerCanBump(a_player)) {
+		const auto id = a_target->GetFormID();
+
+		// уже лежит: толкаем без броска шанса, не чаще раза в секунду
+		if (Actors::IsLyingRagdoll(a_target)) {
+			auto& last = repushes[id];
+			if (Settings::repush && a_now - last > 1s) {
+				last = a_now;
+				contacts[id] = a_now;
+				Actors::Push(a_player, a_target, static_cast<float>(Settings::force.load()));
+			}
+			return;
+		}
+
+		if (a_inBrawl || a_target->IsInCombat() || !Actors::IsStanding(a_target) || React::IsBusy(a_target)) {
+			return;
+		}
+		const bool seated = a_target->AsActorState()->GetSitSleepState() != RE::SIT_SLEEP_STATE::kNormal;
+		if (seated && !Settings::seated) {
+			return;
+		}
+
+		auto& lastContact = contacts[id];
+		const bool newContact = a_now - lastContact > std::chrono::seconds(Settings::cooldown.load());
+		lastContact = a_now;
+		if (!newContact) {
+			return;
+		}
+
+		const int chance = ChanceFor(a_target);
+		const bool success = Roll(chance);
+		if (Settings::debugLog) {
+			SKSE::log::info("Bump {:08X}: chance {}%, success {}", id, chance, success);
+		}
+		if (!success) {
+			return;
+		}
+
+		// чтобы повторный толчок лежащего не сработал сразу вслед за первым
+		repushes[id] = a_now + std::chrono::milliseconds(Settings::staggerDelay.load());
+
+		// дети, животные, спутники и стража после падения просто встают
+		const bool canReact = a_kind == Kind::kPerson && !a_target->IsPlayerTeammate() && !a_target->IsGuard();
+		const bool heavy = !Settings::armorMode || IsWearingHeavy(a_player);
+
+		if (seated) {
+			// из мебели шатание не проигрывается
+			if (heavy || Settings::seatedLight) {
+				React::Knockdown(a_player, a_target, canReact);
+			}
+		} else if (!Settings::armorMode) {
+			React::Knockdown(a_player, a_target, canReact);
+		} else if (heavy) {
+			React::StaggerThenKnockdown(a_player, a_target, canReact);
+		} else {
+			React::Stagger(a_player, a_target);
+		}
+	}
+
+	void CheckContacts(RE::PlayerCharacter* a_player)
+	{
+		if (!Settings::enabled || !PlayerIsSprinting(a_player)) {
+			return;
+		}
+		// в настоящем бою мод выключен; в кулачной драке можно толкать только лежащих
+		const bool inCombat = a_player->IsInCombat();
+		if (inCombat && !React::IsOnlyBrawl(a_player)) {
 			return;
 		}
 		const auto lists = RE::ProcessLists::GetSingleton();
@@ -119,12 +198,11 @@ namespace
 		const float forwardX = std::sin(yaw);
 		const float forwardY = std::cos(yaw);
 		const auto now = Clock::now();
-		const auto cooldown = std::chrono::seconds(Settings::cooldown.load());
 
 		for (const auto& actorHandle : lists->highActorHandles) {
 			const auto actor = actorHandle.get();
 			const auto target = actor.get();
-			if (!target) {
+			if (!target || target == a_player || !target->Is3DLoaded()) {
 				continue;
 			}
 
@@ -132,32 +210,22 @@ namespace
 			const float dx = pos.x - origin.x;
 			const float dy = pos.y - origin.y;
 			const float distance = std::sqrt(dx * dx + dy * dy);
-			const float reach = static_cast<float>(Settings::radius.load());
-
-			// рядом, на той же высоте и впереди (конус 60 градусов в каждую сторону)
-			if (distance > reach || distance < 1.0f || std::abs(pos.z - origin.z) > 100.0f) {
+			// сначала дешевая проверка расстояния, потом ключевые слова
+			if (distance > 260.0f || distance < 1.0f || std::abs(pos.z - origin.z) > 100.0f) {
 				continue;
 			}
 			if ((dx * forwardX + dy * forwardY) / distance < 0.5f) {
+				continue;  // не впереди
+			}
+			if (target->IsDead() || target->IsGhost() || target->IsOnMount() || target->IsBeingRidden() ||
+				(Settings::skipFollowers && target->IsPlayerTeammate())) {
 				continue;
 			}
-			if (!IsValidTarget(a_player, target)) {
+			const auto kind = KindOf(target);
+			if (!IsAllowed(kind) || distance > ReachFor(target, kind)) {
 				continue;
 			}
-
-			auto& lastContact = contacts[target->GetFormID()];
-			const bool newContact = now - lastContact > cooldown;
-			lastContact = now;
-			if (!newContact) {
-				continue;
-			}
-
-			const int chance = ChanceFor(target);
-			const bool success = Roll(chance);
-			const bool pushed = success && PushActorAway(a_player, target, static_cast<float>(Settings::force.load()));
-			if (Settings::debugLog) {
-				SKSE::log::info("Bump {:08X}: chance {}%, roll {}, pushed {}", target->GetFormID(), chance, success, pushed);
-			}
+			Hit(a_player, target, kind, inCombat, now);
 		}
 	}
 
@@ -166,7 +234,8 @@ namespace
 		static void thunk(RE::PlayerCharacter* a_player, float a_delta)
 		{
 			func(a_player, a_delta);
-			Update(a_player);
+			CheckContacts(a_player);
+			React::Update(a_player);
 		}
 		static inline REL::Relocation<decltype(thunk)> func;
 	};
@@ -181,5 +250,10 @@ namespace Bump
 		SKSE::log::info("Player update hook installed");
 	}
 
-	void Reset() { contacts.clear(); }
+	void Reset()
+	{
+		contacts.clear();
+		repushes.clear();
+		React::Reset();
+	}
 }

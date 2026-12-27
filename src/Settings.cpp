@@ -3,20 +3,6 @@
 namespace
 {
 	constexpr auto kPath = "Data/SKSE/Plugins/SprintBump.ini";
-
-	void Read(const std::unordered_map<std::string, int>& a_map, const char* a_key, std::atomic<int>& a_out, int a_min, int a_max)
-	{
-		if (const auto it = a_map.find(a_key); it != a_map.end()) {
-			a_out = std::clamp(it->second, a_min, a_max);
-		}
-	}
-
-	void Read(const std::unordered_map<std::string, int>& a_map, const char* a_key, std::atomic<bool>& a_out)
-	{
-		if (const auto it = a_map.find(a_key); it != a_map.end()) {
-			a_out = it->second != 0;
-		}
-	}
 }
 
 namespace Settings
@@ -39,16 +25,12 @@ namespace Settings
 			}
 		}
 
-		Read(values, "Enabled", enabled);
-		Read(values, "SkipFollowers", skipFollowers);
-		Read(values, "DebugLog", debugLog);
-		Read(values, "Force", force, 1, 100);
-		Read(values, "ChanceCowardly", chanceCowardly, 0, 100);
-		Read(values, "ChanceNormal", chanceNormal, 0, 100);
-		Read(values, "ChanceStrong", chanceStrong, 0, 100);
-		Read(values, "StrongLevel", strongLevel, 1, 100);
-		Read(values, "Radius", radius, 40, 160);
-		Read(values, "Cooldown", cooldown, 1, 30);
+#define READ(name, key, def, min, max)                      \
+	if (const auto it = values.find(key); it != values.end()) { \
+		name = std::clamp(it->second, min, max);            \
+	}
+		SETTINGS_LIST(READ)
+#undef READ
 	}
 
 	void Save()
@@ -59,16 +41,9 @@ namespace Settings
 			return;
 		}
 
-		file << "[General]\n"
-		     << "Enabled=" << (enabled ? 1 : 0) << '\n'
-		     << "SkipFollowers=" << (skipFollowers ? 1 : 0) << '\n'
-		     << "DebugLog=" << (debugLog ? 1 : 0) << '\n'
-		     << "Force=" << force.load() << '\n'
-		     << "ChanceCowardly=" << chanceCowardly.load() << '\n'
-		     << "ChanceNormal=" << chanceNormal.load() << '\n'
-		     << "ChanceStrong=" << chanceStrong.load() << '\n'
-		     << "StrongLevel=" << strongLevel.load() << '\n'
-		     << "Radius=" << radius.load() << '\n'
-		     << "Cooldown=" << cooldown.load() << '\n';
+		file << "[General]\n";
+#define WRITE(name, key, def, min, max) file << key << '=' << name.load() << '\n';
+		SETTINGS_LIST(WRITE)
+#undef WRITE
 	}
 }

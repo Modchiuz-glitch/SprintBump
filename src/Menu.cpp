@@ -5,11 +5,11 @@
 
 namespace
 {
-	void Toggle(const char* a_label, std::atomic<bool>& a_value)
+	void Toggle(const char* a_label, std::atomic<int>& a_value)
 	{
-		bool value = a_value;
+		bool value = a_value != 0;
 		if (ImGuiMCP::Checkbox(a_label, &value)) {
-			a_value = value;
+			a_value = value ? 1 : 0;
 			Settings::Save();
 		}
 	}
@@ -25,25 +25,54 @@ namespace
 		}
 	}
 
-	void __stdcall Render()
+	void __stdcall RenderMain()
 	{
 		Toggle("Мод включен", Settings::enabled);
-		Toggle("Не ронять спутников", Settings::skipFollowers);
-
-		ImGuiMCP::SeparatorText("Толчок");
 		Slider("Сила PushActorAway", Settings::force, 1, 100);
 		Slider("Дистанция столкновения", Settings::radius, 40, 160);
 		Slider("Пауза для одного NPC", Settings::cooldown, 1, 30, "%d сек");
 
-		ImGuiMCP::SeparatorText("Шанс падения");
-		Slider("Трусливые", Settings::chanceCowardly, 0, 100, "%d%%");
-		Slider("Обычные", Settings::chanceNormal, 0, 100, "%d%%");
-		Slider("Сильные", Settings::chanceStrong, 0, 100, "%d%%");
+		ImGuiMCP::SeparatorText("Броня");
+		Toggle("Зависит от брони игрока", Settings::armorMode);
+		Slider("Тяжелая: шатание до падения", Settings::staggerDelay, 0, 1500, "%d мс");
+		Toggle("Сидящих ронять и без тяжелой брони", Settings::seatedLight);
+
+		ImGuiMCP::SeparatorText("Шанс сработать");
+		Slider("Трусливые##chance", Settings::chanceCowardly, 0, 100, "%d%%");
+		Slider("Обычные##chance", Settings::chanceNormal, 0, 100, "%d%%");
+		Slider("Смелые и сильные##chance", Settings::chanceStrong, 0, 100, "%d%%");
 		Slider("Сильный с уровня", Settings::strongLevel, 1, 100);
 
-		ImGuiMCP::SeparatorText("Отладка");
-		Toggle("Писать столкновения в лог", Settings::debugLog);
-		ImGuiMCP::TextWrapped("%s", "В бою и во время диалога мод отключается сам.");
+		Toggle("Писать в лог", Settings::debugLog);
+	}
+
+	void __stdcall RenderTargets()
+	{
+		Toggle("Сидящие, спящие, занятые делом", Settings::seated);
+		Toggle("Дети", Settings::children);
+		Toggle("Не ронять спутников", Settings::skipFollowers);
+		Toggle("Толкать уже лежащих", Settings::repush);
+
+		ImGuiMCP::SeparatorText("Существа");
+		Toggle("Все существа", Settings::creatures);
+		Toggle("Собаки", Settings::dogs);
+		Toggle("Коровы", Settings::cows);
+		Toggle("Лошади", Settings::horses);
+		Toggle("Остальные существа", Settings::otherCreatures);
+	}
+
+	void __stdcall RenderReactions()
+	{
+		Toggle("NPC реагируют после падения", Settings::reactions);
+
+		ImGuiMCP::SeparatorText("Шанс полезть в драку");
+		Slider("Трусливые##fight", Settings::fightCowardly, 0, 100, "%d%%");
+		Slider("Обычные##fight", Settings::fightNormal, 0, 100, "%d%%");
+		Slider("Смельчаки##fight", Settings::fightBrave, 0, 100, "%d%%");
+
+		ImGuiMCP::SeparatorText("Если не дерется");
+		Toggle("Трусливый убегает", Settings::fleeCowardly);
+		Toggle("Обычный убегает", Settings::fleeNormal);
 	}
 }
 
@@ -56,6 +85,9 @@ namespace Menu
 			return;
 		}
 		SKSEMenuFramework::SetSection("Sprint Bump");
-		SKSEMenuFramework::AddSectionItem("Настройки", Render);
+		SKSEMenuFramework::AddSectionItem("Настройки", RenderMain);
+		SKSEMenuFramework::AddSectionItem("Кого ронять", RenderTargets);
+		SKSEMenuFramework::AddSectionItem("После падения", RenderReactions);
+		SKSE::log::info("Menu registered");
 	}
 }

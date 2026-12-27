@@ -1,18 +1,44 @@
 #pragma once
 
+// X(переменная, ключ в INI, значение по умолчанию, минимум, максимум)
+#define SETTINGS_LIST(X)                              \
+	X(enabled, "Enabled", 1, 0, 1)                    \
+	X(debugLog, "DebugLog", 1, 0, 1)                  \
+	X(force, "Force", 5, 1, 100)                      \
+	X(radius, "Radius", 100, 40, 160)                 \
+	X(cooldown, "Cooldown", 3, 1, 30)                 \
+	/* кого ронять */                                 \
+	X(skipFollowers, "SkipFollowers", 1, 0, 1)        \
+	X(seated, "Seated", 1, 0, 1)                      \
+	X(children, "Children", 1, 0, 1)                  \
+	X(creatures, "Creatures", 1, 0, 1)                \
+	X(dogs, "Dogs", 1, 0, 1)                          \
+	X(cows, "Cows", 1, 0, 1)                          \
+	X(horses, "Horses", 1, 0, 1)                      \
+	X(otherCreatures, "OtherCreatures", 1, 0, 1)      \
+	X(repush, "PushRagdolled", 1, 0, 1)               \
+	/* броня */                                       \
+	X(armorMode, "ArmorMode", 1, 0, 1)                \
+	X(staggerDelay, "StaggerDelayMs", 400, 0, 1500)   \
+	X(seatedLight, "SeatedFallWithoutHeavy", 1, 0, 1) \
+	/* шансы */                                       \
+	X(chanceCowardly, "ChanceCowardly", 100, 0, 100)  \
+	X(chanceNormal, "ChanceNormal", 65, 0, 100)       \
+	X(chanceStrong, "ChanceStrong", 90, 0, 100)       \
+	X(strongLevel, "StrongLevel", 25, 1, 100)         \
+	/* после падения */                               \
+	X(reactions, "Reactions", 1, 0, 1)                \
+	X(fightCowardly, "FightCowardly", 0, 0, 100)      \
+	X(fightNormal, "FightNormal", 50, 0, 100)         \
+	X(fightBrave, "FightBrave", 100, 0, 100)          \
+	X(fleeCowardly, "FleeCowardly", 1, 0, 1)          \
+	X(fleeNormal, "FleeNormal", 1, 0, 1)
+
 namespace Settings
 {
-	inline std::atomic<bool> enabled{ true };
-	inline std::atomic<bool> skipFollowers{ true };
-	inline std::atomic<bool> debugLog{ false };
-
-	inline std::atomic<int> force{ 5 };             // сила PushActorAway, 1..100
-	inline std::atomic<int> chanceCowardly{ 100 };  // %
-	inline std::atomic<int> chanceNormal{ 65 };     // %
-	inline std::atomic<int> chanceStrong{ 90 };     // %
-	inline std::atomic<int> strongLevel{ 25 };      // с какого уровня NPC "сильный"
-	inline std::atomic<int> radius{ 80 };           // дистанция столкновения, игровые единицы
-	inline std::atomic<int> cooldown{ 3 };          // секунды до повторной проверки того же NPC
+#define DECLARE(name, key, def, min, max) inline std::atomic<int> name{ def };
+	SETTINGS_LIST(DECLARE)
+#undef DECLARE
 
 	void Load();
 	void Save();
